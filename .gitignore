@@ -1,0 +1,9 @@
+build/
+out/
+.vs/
+CMakeSettings.json
+CMakeUserPresets.json
+*.TIF
+*.tif
+data/*_preview.png
+imgui.ini

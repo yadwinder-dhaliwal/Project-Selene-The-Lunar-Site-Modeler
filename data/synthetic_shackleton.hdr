@@ -1,0 +1,4 @@
+width 601
+height 601
+spacing_m 40.0
+source synthetic (tools/make_synthetic.py), not real data
