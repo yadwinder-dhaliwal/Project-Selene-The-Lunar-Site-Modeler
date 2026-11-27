@@ -9,6 +9,7 @@ struct Vertex {
     glm::vec3 normal;
     glm::vec2 uv;
     float scalar = 0.0f;   // per-vertex value for colouring (e.g. fit error in metres)
+    glm::vec4 color{1.0f}; // per-vertex colour (site overlays and structures)
 };
 
 // A GPU triangle mesh (or line/point set) with interleaved Vertex data and optional indices.

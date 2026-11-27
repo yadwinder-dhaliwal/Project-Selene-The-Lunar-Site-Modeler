@@ -66,6 +66,7 @@ void Shader::use() const { glUseProgram(prog_); }
 void Shader::set(const char* n, float v) const { glUniform1f(glGetUniformLocation(prog_, n), v); }
 void Shader::set(const char* n, int v) const { glUniform1i(glGetUniformLocation(prog_, n), v); }
 void Shader::set(const char* n, const glm::vec3& v) const { glUniform3fv(glGetUniformLocation(prog_, n), 1, glm::value_ptr(v)); }
+void Shader::set(const char* n, const glm::vec4& v) const { glUniform4fv(glGetUniformLocation(prog_, n), 1, glm::value_ptr(v)); }
 void Shader::set(const char* n, const glm::mat4& m) const { glUniformMatrix4fv(glGetUniformLocation(prog_, n), 1, GL_FALSE, glm::value_ptr(m)); }
 
 } // namespace selene

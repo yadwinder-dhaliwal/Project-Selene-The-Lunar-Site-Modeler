@@ -16,6 +16,30 @@ glm::vec3 sunDirection(float azDeg, float elDeg) {
 void TerrainRenderer::init(const std::string& shaderDir) {
     terrainShader_.load(shaderDir, "terrain");
     lineShader_.load(shaderDir, "lines");
+    depthShader_.load(shaderDir, "depth");
+}
+
+glm::mat4 TerrainRenderer::zScale(const RenderSettings& s) const {
+    return glm::scale(glm::mat4(1.0f), glm::vec3(1.0f, 1.0f, s.exaggeration));
+}
+
+void TerrainRenderer::renderDepth(const glm::mat4& lightVP, const RenderSettings& s) {
+    depthShader_.use();
+    depthShader_.set("uMVP", lightVP * zScale(s));
+    if (s.view == TerrainView::RawData) rawMesh_.draw(GL_TRIANGLES);
+    else surfaceMesh_.draw(GL_TRIANGLES);
+}
+
+void bindShadowUniforms(const Shader& sh, const ShadowInfo& shadow, int shadowUnit, int shadowSize) {
+    sh.set("uShadows", shadow.enabled ? 1 : 0);
+    sh.set("uShadowMap", shadowUnit);
+    sh.set("uLightVP", shadow.lightVP);
+    sh.set("uNormalOffset", shadow.normalOffset);
+    sh.set("uShadowTexel", 1.0f / float(std::max(shadowSize, 1)));
+    sh.set("uPcf", shadow.pcfRadius);
+    glActiveTexture(GL_TEXTURE0 + shadowUnit);
+    glBindTexture(GL_TEXTURE_2D, shadow.enabled ? shadow.depthTex : 0);
+    glActiveTexture(GL_TEXTURE0);
 }
 
 static std::vector<unsigned> gridIndices(int resU, int resV) {
@@ -65,17 +89,24 @@ static float bilinear(const HeightGrid& g, double u, double v) {
     return float(a * (1 - ty) + b * ty);
 }
 
-void TerrainRenderer::setSurface(const BSplineSurface& surf, int tessRes, const HeightGrid* grid, double unitScale) {
+void TerrainRenderer::setSurface(const BSplineSurface& surf, int tessRes, const HeightGrid* grid, double unitScale,
+                                 const BSplineSurface* reference) {
     const Tessellation t = surf.tessellate(tessRes, tessRes);
+    if (reference && reference->numU() > 0 && refTess_.resU != tessRes) refTess_ = reference->tessellate(tessRes, tessRes);
+    static const Tessellation kNone;
+    const Tessellation& ref = reference ? refTess_ : kNone;
     std::vector<Vertex> verts(t.positions.size());
     for (size_t k = 0; k < verts.size(); ++k) {
         verts[k].pos = t.positions[k];
         verts[k].normal = t.normals[k];
         verts[k].uv = t.uvs[k];
-        if (grid) verts[k].scalar = std::abs(t.positions[k].z / float(unitScale) - bilinear(*grid, t.uvs[k].x, t.uvs[k].y));
+        if (grid) verts[k].scalar = t.positions[k].z / float(unitScale) - bilinear(*grid, t.uvs[k].x, t.uvs[k].y);
+        verts[k].color = glm::vec4(ref.positions.empty() ? 0.0f : (t.positions[k].z - ref.positions[k].z) / float(unitScale), 0, 0, 1);
     }
     surfaceMesh_.upload(verts, gridIndices(t.resU, t.resV));
+}
 
+void TerrainRenderer::setControlNet(const BSplineSurface& surf) {
     // Control net: lines along u and v, plus the points themselves.
     std::vector<Vertex> pts, lines;
     const int nu = surf.numU(), nv = surf.numV();
@@ -90,9 +121,10 @@ void TerrainRenderer::setSurface(const BSplineSurface& surf, int tessRes, const 
     netLines_.upload(lines, {});
 }
 
-void TerrainRenderer::render(const glm::mat4& view, const glm::mat4& proj, const glm::vec3& eye, const RenderSettings& s) {
+void TerrainRenderer::render(const glm::mat4& view, const glm::mat4& proj, const glm::vec3& eye, const RenderSettings& s,
+                             const ShadowInfo& shadow, const Texture2D* albedo) {
     glEnable(GL_DEPTH_TEST);
-    const glm::mat4 scale = glm::scale(glm::mat4(1.0f), glm::vec3(1.0f, 1.0f, s.exaggeration));
+    const glm::mat4 scale = zScale(s);
     const glm::mat4 mvp = proj * view * scale;
 
     terrainShader_.use();
@@ -105,13 +137,24 @@ void TerrainRenderer::render(const glm::mat4& view, const glm::mat4& proj, const
     terrainShader_.set("uZMin", bmin_.z);
     terrainShader_.set("uZMax", bmax_.z);
     terrainShader_.set("uErrorScale", s.errorScaleM);
-    const int mode = s.view == TerrainView::FitError ? 2 : (s.heightTint ? 1 : 0);
+    int mode = s.heightTint ? 1 : 0;
+    if (s.view == TerrainView::FitError) mode = 2;
+    if (s.view == TerrainView::CutFill) mode = 3;
     terrainShader_.set("uColorMode", mode);
+    const bool tex = s.useTexture && albedo && albedo->valid();
+    terrainShader_.set("uUseTexture", tex ? 1 : 0);
+    terrainShader_.set("uTexGain", s.textureGain);
+    terrainShader_.set("uAlbedoTex", 0);
+    if (tex) albedo->bind(0);
+    bindShadowUniforms(terrainShader_, shadow, 1, shadowMapSize_);
 
     glPolygonMode(GL_FRONT_AND_BACK, s.wireframe ? GL_LINE : GL_FILL);
     if (s.view == TerrainView::RawData) rawMesh_.draw(GL_TRIANGLES);
     else surfaceMesh_.draw(GL_TRIANGLES);
     glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glActiveTexture(GL_TEXTURE0);
 
     if (s.showControlNet && s.view != TerrainView::RawData) {
         lineShader_.use();
