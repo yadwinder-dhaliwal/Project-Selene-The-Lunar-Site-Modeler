@@ -1,14 +1,20 @@
 """Generate a synthetic Shackleton-like crater so Selene runs before real data is downloaded.
 
 Usage:
-    python tools/make_synthetic.py                 # writes data/synthetic_shackleton.{hdr,raw}
+    python tools/make_synthetic.py                 # writes data/synthetic_shackleton.{hdr,raw,png}
     python tools/make_synthetic.py --size-km 24 --spacing-m 40 --out data/my_test
 
 Needs only numpy. Heights are in metres. Row 0 is the southern edge (smallest y), matching
 the format read by src/terrain/HeightGrid.cpp.
+
+The .png is a synthetic albedo map (brighter fresh-crater ejecta, darker patches, noise), standing in
+for an LROC image so the texture path through (u, v) can be tested. Like the heights, it is not real data.
+Like an orbital image it is stored north-up (first row = northern edge).
 """
 import argparse
 import os
+import struct
+import zlib
 
 import numpy as np
 
@@ -43,6 +49,35 @@ def smooth_noise(n, octaves, rng):
     return out / np.abs(out).max()
 
 
+def write_png(path, rgb):
+    """Minimal 8-bit RGB PNG writer (numpy + zlib, no extra packages)."""
+    h, w, _ = rgb.shape
+    raw = b"".join(b"\x00" + rgb[y].tobytes() for y in range(h))
+
+    def chunk(tag, data):
+        c = struct.pack(">I", len(data)) + tag + data
+        return c + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+
+    with open(path, "wb") as f:
+        f.write(b"\x89PNG\r\n\x1a\n")
+        f.write(chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)))
+        f.write(chunk(b"IDAT", zlib.compress(raw, 9)))
+        f.write(chunk(b"IEND", b""))
+
+
+def synthetic_albedo(X, Y, craters, rng, n):
+    """Regolith albedo: noise, darker patches, bright halos around the youngest craters."""
+    a = 0.50 + 0.06 * smooth_noise(n, 6, rng) - 0.08 * np.clip(smooth_noise(n, 3, rng), 0, None)
+    for k, (cx, cy, r) in enumerate(craters):
+        if k % 4:                      # only some craters are "fresh"
+            continue
+        d = np.hypot(X - cx, Y - cy) / r
+        a += 0.14 * np.exp(-np.maximum(d - 1.0, 0.0) / 0.6) * (d >= 0.85) + 0.07 * (d < 0.85)
+    a = np.clip(a, 0, 1)
+    rgb = np.stack([a * 1.00, a * 0.98, a * 0.94], axis=-1)   # very slightly warm grey
+    return (np.clip(rgb, 0, 1) * 255 + 0.5).astype(np.uint8)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--size-km", type=float, default=24.0)
@@ -59,10 +94,12 @@ def main():
 
     # Main crater: about 21 km across and 4 km deep, offset so its outer rim is in view.
     Z = crater(X, Y, -1500, 300, 10500, 4100, 550)
+    craters = []
     for _ in range(60):
         r = min(rng.pareto(1.6) * 350 + 250, 3200)
         cx, cy = rng.uniform(-half, half, 2)
         Z += crater(X, Y, cx, cy, r, 0.22 * r, 0.05 * r)
+        craters.append((cx, cy, r))
     Z += 350 * smooth_noise(n, 6, rng) + 60 * smooth_noise(n, 7, rng)
 
     out = os.path.abspath(args.out)
@@ -73,6 +110,11 @@ def main():
         f.write("source synthetic (tools/make_synthetic.py), not real data\n")
     print(f"wrote {out}.raw/.hdr  ({n} x {n}, {args.spacing_m} m spacing, "
           f"heights {Z.min():.0f} .. {Z.max():.0f} m)")
+
+    # Albedo after the heights, so the heights stay identical to earlier versions of this script.
+    rgb = synthetic_albedo(X, Y, craters, rng, n)
+    write_png(out + ".png", np.flipud(rgb))   # north-up, like an orbital image
+    print(f"wrote {out}.png  (synthetic albedo, {n} x {n})")
 
 
 if __name__ == "__main__":

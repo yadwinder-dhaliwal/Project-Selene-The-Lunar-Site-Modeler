@@ -13,8 +13,14 @@ Because the PGDA files are cloud-optimised GeoTIFFs, GDAL can also read just the
 network without downloading the whole file:
     python tools/prepare_lola.py --dem /vsicurl/https://pgda.gsfc.nasa.gov/data/LOLA_20mpp/LDEM_80S_40MPP_ADJ.TIF
 
+Optional orbital image (draped on the surface through its (u, v) parameterisation):
+    python tools/prepare_lola.py --dem LDEM_80S_40MPP_ADJ.TIF --image path/to/lroc_south_pole_mosaic.tif
+Any GDAL-readable, georeferenced LROC product covering the area works (for example a WAC or NAC
+south-polar mosaic from the LROC archive, https://data.lroc.im-ldi.com/). It is reprojected onto exactly
+the same grid as the elevation crop, so pixel (i, j) of the image sits over sample (i, j) of the heights.
+
 Output: data/shackleton.raw (float32 heights in metres, row 0 = south) + data/shackleton.hdr,
-plus data/shackleton_preview.png if matplotlib is installed.
+data/shackleton.png (only with --image), and data/shackleton_preview.png if matplotlib is installed.
 
 Install GDAL on Windows most easily with conda:   conda install -c conda-forge gdal numpy matplotlib
 """
@@ -49,6 +55,40 @@ def latlon_to_dataset_xy(ds, lat, lon):
         return k * math.sin(math.radians(lon)), k * math.cos(math.radians(lon))
 
 
+def write_image_crop(args, dem, cx, cy, half, spacing, out):
+    """Reproject the image onto the DEM's map projection and crop it to the same footprint."""
+    res = args.image_res or spacing
+    img = gdal.Open(args.image)
+    crop = gdal.Warp("", img, format="MEM", dstSRS=dem.GetProjection(),
+                     outputBounds=(cx - half - spacing / 2, cy - half - spacing / 2,
+                                   cx + half + spacing / 2, cy + half + spacing / 2),
+                     xRes=res, yRes=res, resampleAlg="bilinear")
+    bands = [crop.GetRasterBand(b + 1) for b in range(min(crop.RasterCount, 3))]
+    arrs = []
+    for band in bands:
+        a = band.ReadAsArray().astype(np.float64)
+        nd = band.GetNoDataValue()
+        bad = ~np.isfinite(a) | ((a == nd) if nd is not None else False)
+        if bad.all():
+            raise SystemExit("the image does not cover this area (all pixels are empty)")
+        a[bad] = np.median(a[~bad])
+        arrs.append(a)
+    if len(arrs) == 1:
+        arrs = arrs * 3
+    rgb = np.stack(arrs, axis=-1)
+    # Contrast stretch to 8 bits (0.5 and 99.5 percentiles), so dark polar images stay readable.
+    lo, hi = np.percentile(rgb, [0.5, 99.5])
+    rgb = np.clip((rgb - lo) / max(hi - lo, 1e-9), 0, 1)
+    rgb8 = (rgb * 255 + 0.5).astype(np.uint8)
+    # GDAL row 0 is north, which is also the top row of a PNG; Selene flips it on load.
+    h, w, _ = rgb8.shape
+    mem = gdal.GetDriverByName("MEM").Create("", w, h, 3, gdal.GDT_Byte)
+    for b in range(3):
+        mem.GetRasterBand(b + 1).WriteArray(rgb8[:, :, b])
+    gdal.GetDriverByName("PNG").CreateCopy(out + ".png", mem)
+    print(f"image: {out}.png  ({w} x {h}, {res} m/pixel, from {os.path.basename(args.image)})")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--dem", required=True, help="path or /vsicurl/ URL of the LOLA GeoTIFF")
@@ -57,6 +97,9 @@ def main():
     ap.add_argument("--size-km", type=float, default=24.0, help="width of the square crop")
     ap.add_argument("--spacing-m", type=float, default=40.0, help="output sample spacing")
     ap.add_argument("--out", default=os.path.join(os.path.dirname(__file__), "..", "data", "shackleton"))
+    ap.add_argument("--image", help="optional LROC image (path or /vsicurl/ URL) to crop onto the same grid")
+    ap.add_argument("--image-res", type=float, default=None,
+                    help="image pixel size in metres (default: the elevation spacing; e.g. 10 for more detail)")
     args = ap.parse_args()
 
     ds = gdal.Open(args.dem)
@@ -98,6 +141,9 @@ def main():
         f.write(f"center_lat {args.lat}\ncenter_lon {args.lon}\n")
         f.write(f"center_x_m {cx:.1f}\ncenter_y_m {cy:.1f}\n")
     print(f"wrote {out}.raw/.hdr  ({w} x {h}, {s} m spacing, heights {z.min():.0f} .. {z.max():.0f} m)")
+
+    if args.image:
+        write_image_crop(args, ds, cx, cy, half, s, out)
 
     try:
         import matplotlib

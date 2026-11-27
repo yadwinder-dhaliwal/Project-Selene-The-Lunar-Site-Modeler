@@ -7,3 +7,6 @@ CMakeUserPresets.json
 *.tif
 data/*_preview.png
 imgui.ini
+*.aux.xml
+.cache/
+compile_commands.json
