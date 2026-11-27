@@ -1,10 +1,12 @@
 #include "app/App.h"
+#include "gfx/Frame.h"
 
 #include <glad/gl.h>
 #include <GLFW/glfw3.h>
 #include <imgui.h>
 #include <imgui_impl_glfw.h>
 #include <imgui_impl_opengl3.h>
+#include <glm/gtc/matrix_transform.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -16,12 +18,18 @@ namespace fs = std::filesystem;
 
 namespace selene {
 
-static constexpr double kUnitScale = 1e-3;   // metres -> kilometres
+static const ImVec4 kGold(0.91f, 0.69f, 0.29f, 1.0f);
+static const ImVec4 kRed(0.95f, 0.35f, 0.30f, 1.0f);
+static const ImVec4 kGreen(0.45f, 0.85f, 0.55f, 1.0f);
 
 App::App(std::string rootDir) : root_(std::move(rootDir)) {}
 
 App::~App() {
-    renderer_.reset();   // delete GL buffers while the context still exists
+    // Delete GL objects while the context still exists.
+    albedo_.release();
+    shadow_.reset();
+    siteRenderer_.reset();
+    renderer_.reset();
     if (window_) {
         ImGui_ImplOpenGL3_Shutdown();
         ImGui_ImplGlfw_Shutdown();
@@ -59,14 +67,30 @@ void App::initWindow() {
     ImGuiStyle& st = ImGui::GetStyle();
     st.WindowRounding = 6.0f; st.FrameRounding = 4.0f; st.GrabRounding = 4.0f;
     st.Colors[ImGuiCol_WindowBg] = ImVec4(0.043f, 0.063f, 0.149f, 0.94f);   // deep-space navy
-    st.Colors[ImGuiCol_SliderGrab] = ImVec4(0.91f, 0.69f, 0.29f, 1.0f);      // low-Sun gold
-    st.Colors[ImGuiCol_CheckMark] = ImVec4(0.91f, 0.69f, 0.29f, 1.0f);
+    st.Colors[ImGuiCol_SliderGrab] = kGold;                                  // low-Sun gold
+    st.Colors[ImGuiCol_CheckMark] = kGold;
     st.Colors[ImGuiCol_Header] = ImVec4(0.20f, 0.26f, 0.45f, 0.8f);
+    // Use a proper system font instead of ImGui's pixel font, scaled for high-DPI screens.
+    float xscale = 1.0f, yscale = 1.0f;
+    glfwGetWindowContentScale(window_, &xscale, &yscale);
+    ImGuiIO& io = ImGui::GetIO();
+    const char* fontCandidates[] = {
+        "C:/Windows/Fonts/segoeui.ttf",                         // Windows
+        "/usr/share/fonts/truetype/ubuntu/Ubuntu-R.ttf",        // Ubuntu
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",      // most Linux
+        "/System/Library/Fonts/SFNS.ttf"};                      // macOS
+    for (const char* f : fontCandidates)
+        if (fs::exists(f)) { io.Fonts->AddFontFromFileTTF(f, 16.0f * xscale); break; }
+    st.ScaleAllSizes(xscale);
     ImGui_ImplGlfw_InitForOpenGL(window_, true);
     ImGui_ImplOpenGL3_Init("#version 410");
 
     glEnable(GL_MULTISAMPLE);
 }
+
+// ---------------------------------------------------------------------------------------------
+// Data and terrain
+// ---------------------------------------------------------------------------------------------
 
 void App::scanDatasets() {
     datasets_.clear();
@@ -81,25 +105,221 @@ void App::scanDatasets() {
 void App::loadDataset(const std::string& basePath) {
     grid_ = HeightGrid::load(basePath);
     datasetPath_ = basePath;
-    controlPerSide_ = std::min(controlPerSide_, std::max(grid_.width, grid_.height));
     renderer_->setRawGrid(grid_, kUnitScale);
-    refit();
+    // Orbital image draped through (u, v): <base>.png (LROC crop, or the synthetic albedo).
+    albedo_.load(basePath + ".png");
+    site_ = Site{};
+    draft_.clear();
+    undo_.clear(); redo_.clear();
+    rebuildHierarchy();
     camera_.frame(renderer_->boundsMin(), renderer_->boundsMax());
-    status_ = "Loaded " + fs::path(basePath).filename().string();
+    status_ = "Loaded " + fs::path(basePath).filename().string() + (albedo_.valid() ? " (with image)" : "");
 }
 
-void App::refit() {
-    // Keep control points roughly square on the ground: scale the count with the grid's aspect ratio.
+void App::rebuildHierarchy() {
+    // Keep the finest level within the data's resolution.
+    const int maxN = std::min(grid_.width, grid_.height);
+    baseCtrl_ = std::clamp(baseCtrl_, 4, std::max(4, maxN));
+    while (numLevels_ > 1 && MultiresSurface::levelCounts(baseCtrl_, numLevels_).back() > maxN) --numLevels_;
     const double aspect = double(grid_.height) / double(grid_.width);
-    fitOpt_.numU = std::clamp(controlPerSide_, 4, grid_.width);
-    fitOpt_.numV = std::clamp(int(std::lround(controlPerSide_ * aspect)), 4, grid_.height);
-    fitOpt_.unitScale = kUnitScale;
-    surface_ = fitHeightGrid(grid_, fitOpt_, &fitStats_);
-    retessellate();
+    const int baseV = std::max(4, int(std::lround(baseCtrl_ * aspect)));
+    ms_.build(grid_, baseCtrl_, baseV, numLevels_, kUnitScale, &fitStats_);
+    reference_ = ms_.surface(ms_.finest());
+    renderer_->invalidateReference();
+    editLevel_ = std::clamp(editLevel_, 0, ms_.finest());
+    if (viewLevel_ > ms_.finest()) viewLevel_ = -1;
+    reapplySiteEarthworks();
+    undo_.clear(); redo_.clear();
+    terrainChanged(true);
 }
 
-void App::retessellate() {
-    renderer_->setSurface(surface_, tessRes_, &grid_, kUnitScale);
+void App::reapplySiteEarthworks() {
+    const TerrainFrame f = frame();
+    for (const auto& p : site_.pads) flattenPad(ms_, p, f, padFalloff_);
+    for (const auto& r : site_.roads)
+        if (r.graded) { GradeOptions g = grade_; g.maxGradeDeg = rules_.maxRoadGradeDeg; gradeRoad(ms_, r, f, g); }
+}
+
+const BSplineSurface& App::displaySurface() const { return display_; }
+
+void App::terrainChanged(bool final) {
+    terrain_ = ms_.surface(ms_.finest());
+    display_ = displayLevel() == ms_.finest() ? terrain_ : ms_.surface(displayLevel());
+    renderer_->setSurface(display_, tessRes_, &grid_, kUnitScale, &reference_);
+    renderer_->setControlNet(ms_.surface(editLevel()));
+    if (final) earthworks_ = earthworks(reference_, terrain_, frame(), 160);
+    siteChanged();
+}
+
+void App::siteChanged() {
+    const TerrainFrame f = frame();
+    report_ = checkSite(site_, terrain_, f, rules_);
+    siteRenderer_->rebuild(site_, report_, display_, f, vis_);
+    siteRenderer_->setDraftRoad(draft_, roadWidth_, display_, f, vis_);
+}
+
+void App::pushUndo() {
+    undo_.push_back({ms_.saveOffsets(), site_});
+    if (undo_.size() > 40) undo_.pop_front();
+    redo_.clear();
+}
+
+void App::undo() {
+    if (undo_.empty()) { status_ = "Nothing to undo"; return; }
+    redo_.push_back({ms_.saveOffsets(), site_});
+    ms_.restoreOffsets(undo_.back().offsets);
+    site_ = undo_.back().site;
+    undo_.pop_back();
+    terrainChanged(true);
+    status_ = "Undo";
+}
+
+void App::redo() {
+    if (redo_.empty()) { status_ = "Nothing to redo"; return; }
+    undo_.push_back({ms_.saveOffsets(), site_});
+    ms_.restoreOffsets(redo_.back().offsets);
+    site_ = redo_.back().site;
+    redo_.pop_back();
+    terrainChanged(true);
+    status_ = "Redo";
+}
+
+// ---------------------------------------------------------------------------------------------
+// Picking and tools
+// ---------------------------------------------------------------------------------------------
+
+bool App::pick(double mx, double my, glm::dvec2& uv) const {
+    int w, h;
+    glfwGetWindowSize(window_, &w, &h);
+    if (w <= 0 || h <= 0) return false;
+    const glm::mat4 proj = camera_.projection(float(w) / float(h));
+    const glm::mat4 inv = glm::inverse(proj * camera_.view());
+    const float nx = float(2.0 * mx / w - 1.0), ny = float(1.0 - 2.0 * my / h);
+    glm::vec4 a = inv * glm::vec4(nx, ny, -1.0f, 1.0f), b = inv * glm::vec4(nx, ny, 1.0f, 1.0f);
+    a /= a.w; b /= b.w;
+    // The view shows z scaled by the exaggeration; undo that so the ray lives in surface space.
+    const double e = settings_.exaggeration;
+    const glm::dvec3 o(a.x, a.y, a.z / e), d = glm::normalize(glm::dvec3(b.x - a.x, b.y - a.y, (b.z - a.z) / e));
+    double u, v;
+    glm::dvec3 hit;
+    if (!raycastSurface(display_, o, d, u, v, hit)) return false;
+    uv = {u, v};
+    return true;
+}
+
+void App::focusOn(const glm::dvec2& uv) {
+    const glm::dvec3 p = terrain_.eval(std::clamp(uv.x, 0.0, 1.0), std::clamp(uv.y, 0.0, 1.0));
+    camera_.target = glm::vec3(float(p.x), float(p.y), float(p.z) * settings_.exaggeration);
+    camera_.distance = std::min(camera_.distance, 6.0f);
+}
+
+void App::toolClick(const glm::dvec2& uv) {
+    const TerrainFrame f = frame();
+    switch (tool_) {
+    case Tool::Road:
+        draft_.push_back(uv);
+        siteRenderer_->setDraftRoad(draft_, roadWidth_, display_, f, vis_);
+        status_ = "Road: " + std::to_string(draft_.size()) + " points (Enter to finish, Backspace to undo a point)";
+        break;
+    case Tool::Pad: {
+        pushUndo();
+        Pad p;
+        p.uv = uv; p.radiusM = padRadius_; p.keepOutM = padKeepOut_; p.levelPad = padLevel_;
+        site_.pads.push_back(p);
+        if (padFlatten_) flattenPad(ms_, p, f, padFalloff_);
+        terrainChanged(true);
+        status_ = "Pad " + std::to_string(site_.pads.size()) + " placed" + (padFlatten_ ? " and flattened" : "");
+        break;
+    }
+    case Tool::Habitat:
+    case Tool::SolarArray: {
+        pushUndo();
+        Structure s;
+        s.kind = tool_ == Tool::Habitat ? StructureKind::Habitat : StructureKind::SolarArray;
+        s.uv = uv;
+        s.headingDeg = structureHeading_;
+        site_.structures.push_back(s);
+        siteChanged();
+        status_ = std::string(s.name()) + " placed";
+        break;
+    }
+    case Tool::Erase: eraseAt(uv); break;
+    default: break;
+    }
+}
+
+void App::finishRoad() {
+    if (draft_.size() < 2) { status_ = "A road needs at least two points"; return; }
+    pushUndo();
+    Road r;
+    r.points = draft_;
+    r.widthM = roadWidth_;
+    const TerrainFrame f = frame();
+    try { r.rebuild(f); } catch (const std::exception& e) { status_ = e.what(); undo_.pop_back(); return; }
+    draft_.clear();
+    if (autoGrade_) {
+        GradeOptions g = grade_;
+        g.maxGradeDeg = rules_.maxRoadGradeDeg;
+        gradeRoad(ms_, r, f, g);
+        r.graded = true;
+    }
+    site_.roads.push_back(r);
+    terrainChanged(true);
+    char buf[128];
+    std::snprintf(buf, sizeof buf, "Road %zu: %.2f km, max grade %.1f deg%s", site_.roads.size(),
+                  report_.roadLengthM.back() / 1000.0, report_.roadMaxGradeDeg.back(), r.graded ? " (graded)" : "");
+    status_ = buf;
+}
+
+void App::eraseAt(const glm::dvec2& uv) {
+    const TerrainFrame f = frame();
+    auto dist = [&](const glm::dvec2& a) { return glm::length(f.toMetres(a - uv)); };
+    const double tol = 40.0 + 4.0 * vis_.structureScale;
+    for (size_t k = 0; k < site_.structures.size(); ++k)
+        if (dist(site_.structures[k].uv) < site_.structures[k].footprintM() * vis_.structureScale + tol) {
+            pushUndo();
+            site_.structures.erase(site_.structures.begin() + long(k));
+            siteChanged();
+            status_ = "Structure removed";
+            return;
+        }
+    for (size_t k = 0; k < site_.roads.size() && k < report_.roadSamples.size(); ++k)
+        for (const auto& s : report_.roadSamples[k])
+            if (dist(s.uv) < 0.5 * site_.roads[k].widthM + tol) {
+                pushUndo();
+                site_.roads.erase(site_.roads.begin() + long(k));
+                siteChanged();
+                status_ = "Road removed (its grading stays; Ctrl+Z restores both)";
+                return;
+            }
+    for (size_t k = 0; k < site_.pads.size(); ++k)
+        if (dist(site_.pads[k].uv) < site_.pads[k].radiusM + tol) {
+            pushUndo();
+            site_.pads.erase(site_.pads.begin() + long(k));
+            siteChanged();
+            status_ = "Pad removed (its flattening stays; Ctrl+Z restores both)";
+            return;
+        }
+    status_ = "Nothing to erase here";
+}
+
+void App::updateCursor() {
+    const TerrainFrame f = frame();
+    double r = 0, outer = 0;
+    glm::vec3 col(0.2f, 0.85f, 1.0f);
+    switch (tool_) {
+    case Tool::Sculpt:
+        r = sculptRadius_ * std::max(ms_.spacingX(editLevel()), ms_.spacingY(editLevel())) / kUnitScale;
+        col = glm::vec3(0.95f, 0.75f, 0.25f);
+        break;
+    case Tool::Road: r = std::max(15.0, 0.5 * roadWidth_); break;
+    case Tool::Pad: r = padRadius_; outer = padRadius_ + padKeepOut_; break;
+    case Tool::Habitat: case Tool::SolarArray: r = 12.0 * vis_.structureScale; break;
+    case Tool::Erase: r = 60.0; col = glm::vec3(1.0f, 0.3f, 0.25f); break;
+    default: break;
+    }
+    const bool show = tool_ != Tool::Navigate && (hoverValid_ || sculpting_);
+    siteRenderer_->setCursor(show, sculpting_ ? sculptUv_ : hoverUv_, r, outer, col, display_, f, vis_);
 }
 
 void App::handleInput() {
@@ -107,23 +327,92 @@ void App::handleInput() {
     glfwGetCursorPos(window_, &x, &y);
     const float dx = float(x - lastX_), dy = float(y - lastY_);
     lastX_ = x; lastY_ = y;
-    if (ImGui::GetIO().WantCaptureMouse) { pendingScroll_ = 0; return; }
+    ImGuiIO& io = ImGui::GetIO();
+
+    // Keyboard shortcuts (not while typing in a text field).
+    if (!io.WantTextInput) {
+        if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Z)) { io.KeyShift ? redo() : undo(); }
+        if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Y)) redo();
+        if (tool_ == Tool::Road) {
+            if (ImGui::IsKeyPressed(ImGuiKey_Enter) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter)) finishRoad();
+            if (ImGui::IsKeyPressed(ImGuiKey_Backspace) && !draft_.empty()) { draft_.pop_back(); siteChanged(); }
+            if (ImGui::IsKeyPressed(ImGuiKey_Escape)) { draft_.clear(); siteChanged(); }
+        }
+        if (!io.KeyCtrl && !io.WantCaptureKeyboard) {
+            const ImGuiKey keys[7] = {ImGuiKey_1, ImGuiKey_2, ImGuiKey_3, ImGuiKey_4, ImGuiKey_5, ImGuiKey_6, ImGuiKey_7};
+            for (int k = 0; k < 7; ++k) if (ImGui::IsKeyPressed(keys[k], false)) tool_ = Tool(k);
+        }
+    }
+
+    const bool overUi = io.WantCaptureMouse && !sculpting_;
+    hoverValid_ = !overUi && pick(x, y, hoverUv_);
+    if (overUi) { pendingScroll_ = 0; leftDown_ = false; updateCursor(); return; }
+
     int w, h;
     glfwGetWindowSize(window_, &w, &h);
-    if (glfwGetMouseButton(window_, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS) camera_.rotate(dx, dy);
-    if (glfwGetMouseButton(window_, GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS ||
-        glfwGetMouseButton(window_, GLFW_MOUSE_BUTTON_MIDDLE) == GLFW_PRESS) camera_.pan(dx, dy, float(h));
+    const bool L = glfwGetMouseButton(window_, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS;
+    const bool R = glfwGetMouseButton(window_, GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS;
+    const bool M = glfwGetMouseButton(window_, GLFW_MOUSE_BUTTON_MIDDLE) == GLFW_PRESS;
+    const bool shift = glfwGetKey(window_, GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS || glfwGetKey(window_, GLFW_KEY_RIGHT_SHIFT) == GLFW_PRESS;
+
+    if (tool_ == Tool::Navigate) {
+        if (L) camera_.rotate(dx, dy);
+        if (R || M) camera_.pan(dx, dy, float(h));
+    } else {
+        // Tools use the left button; right drag rotates, middle (or shift + right) drag pans.
+        if (R && !shift) camera_.rotate(dx, dy);
+        if (M || (R && shift)) camera_.pan(dx, dy, float(h));
+
+        if (L && !leftDown_) {                       // press
+            pressX_ = x; pressY_ = y;
+            if (tool_ == Tool::Sculpt && hoverValid_) { pushUndo(); sculpting_ = true; sculptUv_ = hoverUv_; }
+        }
+        if (L && sculpting_ && dy != 0.0f) {          // drag: up raises, down lowers
+            const double spacingKm = std::max(ms_.spacingX(editLevel()), ms_.spacingY(editLevel()));
+            const double metresPerPixel = sculptRate_ * spacingKm / 0.1;   // 1 m/px at 100 m spacing
+            const double radiusM = sculptRadius_ * spacingKm / kUnitScale;
+            sculpt(ms_, editLevel(), frame(), sculptUv_, radiusM, -dy * metresPerPixel * kUnitScale);
+            terrainChanged(false);
+        }
+        if (!L && leftDown_) {                       // release
+            if (sculpting_) { sculpting_ = false; terrainChanged(true); }
+            else if (std::hypot(x - pressX_, y - pressY_) < 5.0) {
+                glm::dvec2 uv;
+                if (pick(x, y, uv)) toolClick(uv);
+            }
+        }
+    }
+    leftDown_ = L;
     if (pendingScroll_ != 0.0f) { camera_.zoom(pendingScroll_); pendingScroll_ = 0.0f; }
+    updateCursor();
 }
+
+// ---------------------------------------------------------------------------------------------
+// UI
+// ---------------------------------------------------------------------------------------------
 
 void App::drawUI() {
     ImGui::SetNextWindowPos(ImVec2(12, 12), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(ImVec2(360, 0), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(380, 0), ImGuiCond_FirstUseEver);
     ImGui::Begin("Project Selene");
-    ImGui::TextColored(ImVec4(0.91f, 0.69f, 0.29f, 1), "Lunar Site Modeler");
-    ImGui::TextDisabled("Tier 1: terrain as a B-spline surface");
+    ImGui::TextColored(kGold, "Lunar Site Modeler");
+    ImGui::TextDisabled("Tier 1 terrain + Tier 2 site modeling");
     ImGui::Separator();
+    drawTerrainPanel();
+    ImGui::Separator();
+    ImGui::Text("%.0f fps", ImGui::GetIO().Framerate);
+    if (!status_.empty()) ImGui::TextWrapped("%s", status_.c_str());
+    ImGui::End();
 
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(ImVec2(vp->Size.x - 12, 12), ImGuiCond_FirstUseEver, ImVec2(1, 0));
+    ImGui::SetNextWindowSize(ImVec2(400, 0), ImGuiCond_FirstUseEver);
+    ImGui::Begin("Site plan");
+    drawSitePanel();
+    ImGui::End();
+}
+
+void App::drawTerrainPanel() {
     // ---- Data ---------------------------------------------------------------
     if (ImGui::CollapsingHeader("Data", ImGuiTreeNodeFlags_DefaultOpen)) {
         const std::string cur = fs::path(datasetPath_).filename().string();
@@ -141,61 +430,272 @@ void App::drawUI() {
         ImGui::Text("%d x %d samples, %.0f m spacing", grid_.width, grid_.height, grid_.spacing);
         ImGui::Text("%.1f x %.1f km, heights %.0f .. %.0f m", grid_.extentX() / 1000, grid_.extentY() / 1000, lo, hi);
         if (auto it = grid_.meta.find("source"); it != grid_.meta.end()) ImGui::TextDisabled("Source: %s", it->second.c_str());
+        ImGui::TextDisabled("Image: %s", albedo_.valid() ? (fs::path(datasetPath_).filename().string() + ".png").c_str() : "none");
     }
 
     // ---- View ---------------------------------------------------------------
     if (ImGui::CollapsingHeader("View", ImGuiTreeNodeFlags_DefaultOpen)) {
         int v = int(settings_.view);
         ImGui::RadioButton("Raw data", &v, 0); ImGui::SameLine();
-        ImGui::RadioButton("Fitted surface", &v, 1); ImGui::SameLine();
-        ImGui::RadioButton("Fit error", &v, 2);
+        ImGui::RadioButton("Surface", &v, 1); ImGui::SameLine();
+        ImGui::RadioButton("Fit error", &v, 2); ImGui::SameLine();
+        ImGui::RadioButton("Cut/fill", &v, 3);
         settings_.view = TerrainView(v);
         ImGui::Checkbox("Control net", &settings_.showControlNet); ImGui::SameLine();
         ImGui::Checkbox("Wireframe", &settings_.wireframe); ImGui::SameLine();
         ImGui::Checkbox("Height colours", &settings_.heightTint);
+        ImGui::BeginDisabled(!albedo_.valid());
+        ImGui::Checkbox("Orbital image", &settings_.useTexture);
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(120);
+        ImGui::SliderFloat("Brightness", &settings_.textureGain, 0.3f, 2.5f, "%.1f");
+        ImGui::EndDisabled();
         ImGui::SliderFloat("Vertical scale", &settings_.exaggeration, 1.0f, 5.0f, "%.1fx");
-        if (settings_.view == TerrainView::FitError)
-            ImGui::SliderFloat("Error colour scale", &settings_.errorScaleM, 5.0f, 500.0f, "%.0f m");
+        if (settings_.view == TerrainView::FitError || settings_.view == TerrainView::CutFill)
+            ImGui::SliderFloat("Colour scale", &settings_.errorScaleM, 2.0f, 500.0f, "%.0f m");
+        if (settings_.view == TerrainView::FitError) ImGui::TextDisabled("Blue: surface below the data, red: above.");
+        if (settings_.view == TerrainView::CutFill) ImGui::TextDisabled("Blue: cut, red: fill (against the unedited fit).");
         if (ImGui::Button("Reset camera")) camera_.frame(renderer_->boundsMin(), renderer_->boundsMax());
         ImGui::SameLine();
         ImGui::TextDisabled("L-drag rotate, R-drag pan, wheel zoom");
     }
 
-    // ---- Fit ----------------------------------------------------------------
-    if (ImGui::CollapsingHeader("B-spline fit", ImGuiTreeNodeFlags_DefaultOpen)) {
-        const int maxCtrl = std::min(256, std::max(grid_.width, grid_.height));
-        ImGui::SliderInt("Control points", &controlPerSide_, 4, maxCtrl);
-        if (ImGui::IsItemDeactivatedAfterEdit()) {
-            try { refit(); } catch (const std::exception& e) { status_ = e.what(); }
+    // ---- Hierarchy -----------------------------------------------------------
+    if (ImGui::CollapsingHeader("Multiresolution B-spline", ImGuiTreeNodeFlags_DefaultOpen)) {
+        bool rebuild = false;
+        ImGui::SliderInt("Base control points", &baseCtrl_, 4, 16);
+        rebuild |= ImGui::IsItemDeactivatedAfterEdit();
+        ImGui::SliderInt("Levels", &numLevels_, 1, 8);
+        rebuild |= ImGui::IsItemDeactivatedAfterEdit();
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Refitting clears sculpting and undo; pads and graded roads are re-applied.");
+        if (rebuild) { try { rebuildHierarchy(); } catch (const std::exception& e) { status_ = e.what(); } }
+        std::string chain;
+        for (int k = 0; k < ms_.numLevels(); ++k) chain += (k ? " > " : "") + std::to_string(ms_.level(k).nu);
+        ImGui::TextWrapped("Control points per side: %s", chain.c_str());
+        ImGui::Text("Finest spacing %.0f m, RMS error %.2f m (max %.1f m)",
+                    ms_.spacingX(ms_.finest()) / kUnitScale, fitStats_.rmsError, fitStats_.maxError);
+
+        int show = displayLevel();
+        if (ImGui::SliderInt("Show level", &show, 0, ms_.finest(), show == ms_.finest() ? "%d (full terrain)" : "%d")) {
+            viewLevel_ = show == ms_.finest() ? -1 : show;
+            terrainChanged(false);
         }
+        int edit = editLevel();
+        if (ImGui::SliderInt("Edit level", &edit, 0, ms_.finest())) { editLevel_ = edit; renderer_->setControlNet(ms_.surface(editLevel())); }
+        ImGui::TextDisabled("Edit level %d: %d x %d, spacing %.0f m. Detail from finer levels rides along.",
+                            editLevel(), ms_.level(editLevel()).nu, ms_.level(editLevel()).nv, ms_.spacingX(editLevel()) / kUnitScale);
         ImGui::SliderInt("Tessellation", &tessRes_, 32, 768);
-        if (ImGui::IsItemDeactivatedAfterEdit()) retessellate();
-        ImGui::Text("Control net: %d x %d (bicubic)", surface_.numU(), surface_.numV());
-        ImGui::Text("RMS error: %.2f m   max: %.1f m", fitStats_.rmsError, fitStats_.maxError);
-        ImGui::Text("Fit time: %.1f ms   triangles: %zu", fitStats_.seconds * 1000.0, renderer_->surfaceTriangles());
+        if (ImGui::IsItemDeactivatedAfterEdit()) { renderer_->invalidateReference(); terrainChanged(false); }
+        ImGui::Text("Triangles: %zu", renderer_->surfaceTriangles());
+        if (ImGui::Button("Undo (Ctrl+Z)")) undo();
+        ImGui::SameLine();
+        if (ImGui::Button("Redo (Ctrl+Y)")) redo();
+        ImGui::SameLine();
+        if (ImGui::Button("Reset terrain")) {
+            try { rebuildHierarchy(); } catch (const std::exception& e) { status_ = e.what(); }
+        }
     }
 
     // ---- Sun ----------------------------------------------------------------
-    if (ImGui::CollapsingHeader("Sun", ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (ImGui::CollapsingHeader("Sun and shadows", ImGuiTreeNodeFlags_DefaultOpen)) {
         ImGui::SliderFloat("Azimuth", &settings_.sunAzimuthDeg, 0.0f, 360.0f, "%.0f deg");
         ImGui::SliderFloat("Elevation", &settings_.sunElevationDeg, -2.0f, 90.0f, "%.1f deg");
         ImGui::SliderFloat("Ambient", &settings_.ambient, 0.0f, 0.3f, "%.2f");
         if (ImGui::Button("Polar Sun (1.5 deg)")) settings_.sunElevationDeg = 1.5f;
         ImGui::SameLine();
         if (ImGui::Button("High Sun (45 deg)")) settings_.sunElevationDeg = 45.0f;
-        ImGui::TextDisabled("Cast shadows arrive in Tier 2 (shadow mapping).");
+        ImGui::Checkbox("Cast shadows", &settings_.shadows);
+        ImGui::SameLine();
+        ImGui::Checkbox("Focus on view", &shadowFocus_);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Fit the shadow map around the camera target for sharper close-up shadows.");
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(120);
+        ImGui::SliderInt("Softness", &settings_.pcfRadius, 0, 3);
+        const int sizes[3] = {2048, 4096, 8192};
+        int si = shadowSize_ == 2048 ? 0 : shadowSize_ == 8192 ? 2 : 1;
+        const char* names[3] = {"2048", "4096", "8192"};
+        ImGui::SetNextItemWidth(120);
+        if (ImGui::Combo("Shadow map", &si, names, 3) && sizes[si] != shadowSize_) {
+            shadowSize_ = sizes[si];
+            shadow_ = std::make_unique<ShadowMap>();
+            shadow_->init(shadowSize_);
+        }
+    }
+}
+
+void App::drawSitePanel() {
+    const TerrainFrame f = frame();
+    // ---- Tools --------------------------------------------------------------
+    const char* toolNames[7] = {"Navigate", "Sculpt", "Road", "Pad", "Habitat", "Solar array", "Erase"};
+    int t = int(tool_);
+    for (int k = 0; k < 7; ++k) {
+        if (k == 4) ImGui::NewLine();
+        else if (k) ImGui::SameLine();
+        ImGui::RadioButton(toolNames[k], &t, k);
+    }
+    if (Tool(t) != tool_) { tool_ = Tool(t); if (tool_ != Tool::Road && !draft_.empty()) { draft_.clear(); siteChanged(); } }
+    ImGui::TextDisabled("Keys 1-7 pick a tool. With a tool: L click/drag uses it, R drag rotates, M drag pans.");
+
+    switch (tool_) {
+    case Tool::Sculpt:
+        ImGui::TextWrapped("Drag up or down on the terrain to raise or lower it at the edit level (%d). "
+                           "Coarse levels move whole landforms; fine levels move local detail.", editLevel());
+        ImGui::SliderFloat("Brush radius", &sculptRadius_, 0.6f, 4.0f, "%.1f spacings");
+        ImGui::SliderFloat("Strength", &sculptRate_, 0.1f, 5.0f, "%.1f");
+        break;
+    case Tool::Road:
+        ImGui::TextWrapped("Click points; the road is a cubic B-spline c(t) through them in (u, v), draped as S(c(t)). "
+                           "Enter finishes, Backspace removes a point, Esc cancels.");
+        ImGui::SliderFloat("Road width", &roadWidth_, 10.0f, 120.0f, "%.0f m");
+        ImGui::Checkbox("Grade when finished", &autoGrade_);
+        {
+            float sh = float(grade_.shoulderM), sm = float(grade_.smoothM);
+            if (ImGui::SliderFloat("Shoulder", &sh, 50.0f, 600.0f, "%.0f m")) grade_.shoulderM = sh;
+            if (ImGui::SliderFloat("Profile smoothing", &sm, 100.0f, 2000.0f, "%.0f m")) grade_.smoothM = sm;
+        }
+        if (ImGui::Button("Finish road")) finishRoad();
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel")) { draft_.clear(); siteChanged(); }
+        ImGui::SameLine();
+        ImGui::Text("%zu points", draft_.size());
+        break;
+    case Tool::Pad:
+        ImGui::TextWrapped("Click to place a landing pad. The brush pulls control points toward a plane with a smooth falloff; "
+                           "the keep-out zone is an offset circle around the pad, draped on the surface.");
+        ImGui::SliderFloat("Pad radius", &padRadius_, 30.0f, 400.0f, "%.0f m");
+        ImGui::SliderFloat("Keep-out width", &padKeepOut_, 0.0f, 2000.0f, "%.0f m");
+        ImGui::SliderFloat("Falloff", &padFalloff_, 50.0f, 800.0f, "%.0f m");
+        ImGui::Checkbox("Flatten terrain", &padFlatten_); ImGui::SameLine();
+        ImGui::Checkbox("Level (else best-fit plane)", &padLevel_);
+        break;
+    case Tool::Habitat:
+    case Tool::SolarArray:
+        ImGui::TextWrapped("Click to place. Habitats align to the surface normal; solar arrays stay vertical and turn to face the Sun.");
+        ImGui::SliderFloat("Heading", &structureHeading_, 0.0f, 360.0f, "%.0f deg");
+        break;
+    case Tool::Erase:
+        ImGui::TextWrapped("Click a structure, road or pad to remove it. Terrain edits stay (Ctrl+Z undoes both).");
+        break;
+    default:
+        ImGui::TextWrapped("Pick a tool to model the site. Roads, pads and structures are checked live against the rules below.");
+        break;
     }
 
-    ImGui::Separator();
-    ImGui::Text("%.0f fps", ImGui::GetIO().Framerate);
-    if (!status_.empty()) ImGui::TextWrapped("%s", status_.c_str());
-    ImGui::End();
+    // ---- Rules and checks ---------------------------------------------------
+    if (ImGui::CollapsingHeader("Constraint rules")) {
+        float g = float(rules_.maxRoadGradeDeg), hs = float(rules_.maxHabitatSlopeDeg);
+        float ss = float(rules_.maxSolarSlopeDeg), ps = float(rules_.maxPadSlopeDeg);
+        bool ch = false;
+        ch |= ImGui::SliderFloat("Max road grade", &g, 2.0f, 30.0f, "%.0f deg");
+        ch |= ImGui::SliderFloat("Max habitat slope", &hs, 1.0f, 30.0f, "%.0f deg");
+        ch |= ImGui::SliderFloat("Max solar array slope", &ss, 1.0f, 30.0f, "%.0f deg");
+        ch |= ImGui::SliderFloat("Max pad slope", &ps, 0.5f, 10.0f, "%.1f deg");
+        if (ch) {
+            rules_.maxRoadGradeDeg = g; rules_.maxHabitatSlopeDeg = hs; rules_.maxSolarSlopeDeg = ss; rules_.maxPadSlopeDeg = ps;
+            siteChanged();
+        }
+    }
+
+    double roadKm = 0;
+    for (double l : report_.roadLengthM) roadKm += l / 1000.0;
+    ImGui::Text("%zu roads (%.2f km), %zu pads, %zu structures", site_.roads.size(), roadKm, site_.pads.size(), site_.structures.size());
+    ImGui::Text("Earthworks: cut %.0f k m3, fill %.0f k m3", earthworks_.cutM3 / 1000.0, earthworks_.fillM3 / 1000.0);
+
+    if (report_.violations.empty()) {
+        ImGui::TextColored(kGreen, site_.empty() ? "No site objects yet." : "All constraints satisfied.");
+    } else {
+        ImGui::TextColored(kRed, "%zu violations (click one to look at it):", report_.violations.size());
+        ImGui::BeginChild("violations", ImVec2(0, std::min(200.0f, 24.0f * float(report_.violations.size()) + 8.0f)), true);
+        for (size_t k = 0; k < report_.violations.size(); ++k) {
+            ImGui::PushID(int(k));
+            ImGui::PushStyleColor(ImGuiCol_Text, kRed);
+            if (ImGui::Selectable(report_.violations[k].text.c_str(), focusViolation_ == int(k))) {
+                focusViolation_ = int(k);
+                focusOn(report_.violations[k].uv);
+            }
+            ImGui::PopStyleColor();
+            ImGui::PopID();
+        }
+        ImGui::EndChild();
+    }
+
+    // ---- Objects ------------------------------------------------------------
+    if (ImGui::CollapsingHeader("Objects")) {
+        for (size_t k = 0; k < site_.roads.size(); ++k) {
+            ImGui::PushID(int(1000 + k));
+            const double len = k < report_.roadLengthM.size() ? report_.roadLengthM[k] : 0.0;
+            const double mg = k < report_.roadMaxGradeDeg.size() ? report_.roadMaxGradeDeg[k] : 0.0;
+            ImGui::Text("Road %zu: %.2f km, max %.1f deg%s", k + 1, len / 1000.0, mg, site_.roads[k].graded ? ", graded" : "");
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Grade")) {
+                pushUndo();
+                GradeOptions g = grade_;
+                g.maxGradeDeg = rules_.maxRoadGradeDeg;
+                gradeRoad(ms_, site_.roads[k], f, g);
+                site_.roads[k].graded = true;
+                terrainChanged(true);
+            }
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Go")) focusOn(site_.roads[k].points.front());
+            ImGui::PopID();
+        }
+        for (size_t k = 0; k < site_.pads.size(); ++k) {
+            ImGui::PushID(int(2000 + k));
+            ImGui::Text("Pad %zu: r %.0f m, keep-out %.0f m, slope %.1f deg", k + 1, site_.pads[k].radiusM, site_.pads[k].keepOutM,
+                        k < report_.padSlopeDeg.size() ? report_.padSlopeDeg[k] : 0.0);
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Go")) focusOn(site_.pads[k].uv);
+            ImGui::PopID();
+        }
+        for (size_t k = 0; k < site_.structures.size(); ++k) {
+            ImGui::PushID(int(3000 + k));
+            ImGui::Text("%s %zu: slope %.1f deg", site_.structures[k].name(), k + 1,
+                        k < report_.structureSlopeDeg.size() ? report_.structureSlopeDeg[k] : 0.0);
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Go")) focusOn(site_.structures[k].uv);
+            ImGui::PopID();
+        }
+    }
+
+    // ---- Display and files --------------------------------------------------
+    if (ImGui::CollapsingHeader("Display")) {
+        bool ch = false;
+        ch |= ImGui::SliderFloat("Structure size", &vis_.structureScale, 1.0f, 20.0f, "%.0fx life size");
+        ch |= ImGui::Checkbox("Keep-out zones", &vis_.showKeepOut);
+        ImGui::SameLine();
+        ch |= ImGui::Checkbox("Structures", &vis_.showStructures);
+        if (ch) siteChanged();
+    }
+    const std::string sitePath = datasetPath_ + ".site";
+    if (ImGui::Button("Save site")) {
+        try { site_.save(sitePath); status_ = "Saved " + fs::path(sitePath).filename().string(); }
+        catch (const std::exception& e) { status_ = e.what(); }
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Load site")) {
+        try {
+            Site s = Site::load(sitePath, f);
+            site_ = s;
+            draft_.clear();
+            rebuildHierarchy();   // fresh fit, then pads and graded roads are re-applied in order
+            status_ = "Loaded " + fs::path(sitePath).filename().string() + " (pads and graded roads re-applied)";
+        } catch (const std::exception& e) { status_ = e.what(); }
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Clear site")) { pushUndo(); site_ = Site{}; draft_.clear(); siteChanged(); }
+    ImGui::TextDisabled("%s", fs::path(sitePath).filename().string().c_str());
 }
+
+// ---------------------------------------------------------------------------------------------
 
 void App::run(const std::string& initialDataset) {
     initWindow();
     renderer_ = std::make_unique<TerrainRenderer>();
     renderer_->init(root_ + "/shaders");
+    siteRenderer_ = std::make_unique<SiteRenderer>();
+    siteRenderer_->init(root_ + "/shaders");
+    shadow_ = std::make_unique<ShadowMap>();
+    shadow_->init(shadowSize_);
     scanDatasets();
 
     std::string start = initialDataset;
@@ -219,11 +719,24 @@ void App::run(const std::string& initialDataset) {
 
         int fbw, fbh;
         glfwGetFramebufferSize(window_, &fbw, &fbh);
-        glViewport(0, 0, fbw, fbh);
-        glClearColor(0.027f, 0.039f, 0.098f, 1.0f);
-        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-        if (fbw > 0 && fbh > 0)
-            renderer_->render(camera_.view(), camera_.projection(float(fbw) / float(fbh)), camera_.eye(), settings_);
+        if (fbw > 0 && fbh > 0) {
+            FrameInputs in;
+            in.terrain = renderer_.get();
+            in.site = siteRenderer_.get();
+            in.shadow = shadow_.get();
+            in.albedo = &albedo_;
+            in.rs = settings_;
+            in.vis = vis_;
+            in.unitScale = kUnitScale;
+            in.view = camera_.view();
+            in.proj = camera_.projection(float(fbw) / float(fbh));
+            in.eye = camera_.eye();
+            in.focus = camera_.target;
+            // Sharp shadows around what the camera looks at; the whole terrain when zoomed out.
+            in.focusRadius = shadowFocus_ ? camera_.distance * 2.5f : 0.0f;
+            in.width = fbw; in.height = fbh;
+            renderFrame(in);
+        }
 
         ImGui::Render();
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());

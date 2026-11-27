@@ -1,9 +1,16 @@
 #pragma once
 #include "app/Camera.h"
+#include "gfx/ShadowMap.h"
+#include "gfx/SiteRenderer.h"
 #include "gfx/TerrainRenderer.h"
+#include "gfx/Texture.h"
+#include "site/Site.h"
+#include "site/TerrainEdit.h"
 #include "spline/LeastSquaresFit.h"
+#include "spline/Multires.h"
 #include "terrain/HeightGrid.h"
 
+#include <deque>
 #include <memory>
 #include <string>
 #include <vector>
@@ -12,6 +19,8 @@ struct GLFWwindow;
 
 namespace selene {
 
+enum class Tool { Navigate = 0, Sculpt, Road, Pad, Habitat, SolarArray, Erase };
+
 class App {
 public:
     explicit App(std::string rootDir);
@@ -19,35 +28,102 @@ public:
     void run(const std::string& initialDataset);
 
 private:
+    // Setup and data
     void initWindow();
-    void loadDataset(const std::string& basePath);
-    void refit();
-    void retessellate();
-    void drawUI();
-    void handleInput();
     void scanDatasets();
+    void loadDataset(const std::string& basePath);
+    void rebuildHierarchy();          // refit every level (clears sculpt edits, re-applies site earthworks)
+    void reapplySiteEarthworks();     // flatten pads and grade graded roads, in that order
+
+    // Change propagation
+    void terrainChanged(bool final);  // retessellate, recheck site; final = also recompute earthworks
+    void siteChanged();               // recheck constraints and rebuild overlays
+    const BSplineSurface& displaySurface() const;
+    int displayLevel() const { return viewLevel_ < 0 ? ms_.finest() : std::min(viewLevel_, ms_.finest()); }
+    int editLevel() const { return std::clamp(editLevel_, 0, ms_.finest()); }
+    TerrainFrame frame() const { return {ms_.extentX(), ms_.extentY(), kUnitScale}; }
+
+    // Undo / redo (terrain offsets + site plan)
+    struct Snapshot { std::vector<std::vector<double>> offsets; Site site; };
+    void pushUndo();
+    void undo();
+    void redo();
+
+    // Input and tools
+    void handleInput();
+    bool pick(double mx, double my, glm::dvec2& uv) const;
+    void toolClick(const glm::dvec2& uv);
+    void finishRoad();
+    void eraseAt(const glm::dvec2& uv);
+    void updateCursor();
+    void focusOn(const glm::dvec2& uv);
+
+    // UI
+    void drawUI();
+    void drawTerrainPanel();
+    void drawSitePanel();
 
     static void onScroll(GLFWwindow* w, double dx, double dy);
+    static constexpr double kUnitScale = 1e-3;   // metres -> kilometres
 
     std::string root_;
     GLFWwindow* window_ = nullptr;
 
+    // Terrain
     HeightGrid grid_;
     std::string datasetPath_;
     std::vector<std::string> datasets_;      // base paths (without extension)
-    BSplineSurface surface_;
-    FitOptions fitOpt_;
+    MultiresSurface ms_;
+    BSplineSurface terrain_;                 // finest composed level: the terrain everything sits on
+    BSplineSurface reference_;               // the unedited fit, for cut and fill
+    BSplineSurface display_;                 // what is drawn (a coarser level when viewing one)
     FitStats fitStats_;
-    int controlPerSide_ = 32;
-    int tessRes_ = 256;
+    int baseCtrl_ = 8;
+    int numLevels_ = 7;
+    int viewLevel_ = -1;                     // -1 = finest
+    int editLevel_ = 2;
+    int tessRes_ = 512;
+    Earthworks earthworks_;
+    Texture2D albedo_;
 
-    std::unique_ptr<TerrainRenderer> renderer_;   // owns GL objects; released before the context
+    // Site
+    Site site_;
+    SiteRules rules_;
+    SiteReport report_;
+    SiteVisualSettings vis_;
+    std::vector<glm::dvec2> draft_;          // points of the road being drawn
+    int focusViolation_ = -1;
+
+    // Tools
+    Tool tool_ = Tool::Navigate;
+    float sculptRadius_ = 1.5f;              // in control spacings of the edit level
+    float sculptRate_ = 1.0f;                // metres per pixel of drag, times the level's spacing / 100 m
+    float roadWidth_ = 40.0f;
+    bool autoGrade_ = true;
+    GradeOptions grade_;
+    float padRadius_ = 100.0f, padKeepOut_ = 500.0f, padFalloff_ = 250.0f;
+    bool padLevel_ = true, padFlatten_ = true;
+    float structureHeading_ = 0.0f;
+
+    // Rendering
+    std::unique_ptr<TerrainRenderer> renderer_;   // own GL objects; released before the context
+    std::unique_ptr<SiteRenderer> siteRenderer_;
+    std::unique_ptr<ShadowMap> shadow_;
+    int shadowSize_ = 4096;
+    bool shadowFocus_ = true;
     RenderSettings settings_;
     OrbitCamera camera_;
 
-    double lastX_ = 0, lastY_ = 0;
+    // Mouse state
+    double lastX_ = 0, lastY_ = 0, pressX_ = 0, pressY_ = 0;
+    bool leftDown_ = false, sculpting_ = false;
+    glm::dvec2 sculptUv_{0.5};
+    bool hoverValid_ = false;
+    glm::dvec2 hoverUv_{0.5};
     float pendingScroll_ = 0.0f;
     std::string status_;
+
+    std::deque<Snapshot> undo_, redo_;
 };
 
 } // namespace selene

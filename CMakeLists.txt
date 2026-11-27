@@ -49,6 +49,10 @@ add_library(selene_core STATIC
   src/spline/BSpline.cpp
   src/spline/BSplineSurface.cpp
   src/spline/LeastSquaresFit.cpp
+  src/spline/Refinement.cpp
+  src/spline/Multires.cpp
+  src/site/Site.cpp
+  src/site/TerrainEdit.cpp
   src/terrain/HeightGrid.cpp)
 target_include_directories(selene_core PUBLIC src)
 target_link_libraries(selene_core PUBLIC glm)
@@ -67,7 +71,12 @@ add_executable(selene
   src/app/Camera.cpp
   src/gfx/Shader.cpp
   src/gfx/Mesh.cpp
-  src/gfx/TerrainRenderer.cpp)
+  src/gfx/TerrainRenderer.cpp
+  src/gfx/SiteRenderer.cpp
+  src/gfx/ShadowMap.cpp
+  src/gfx/Texture.cpp
+  src/gfx/Frame.cpp)
+target_include_directories(selene PRIVATE thirdparty/stb)
 target_link_libraries(selene PRIVATE selene_core imgui glad glfw OpenGL::GL)
 # Shaders and data are loaded from the project folder, so the app runs from any build directory.
 target_compile_definitions(selene PRIVATE SELENE_ROOT="${CMAKE_SOURCE_DIR}")
@@ -81,3 +90,6 @@ add_executable(selene_tests tests/test_bspline.cpp)
 target_link_libraries(selene_tests PRIVATE selene_core)
 target_compile_definitions(selene_tests PRIVATE SELENE_ROOT="${CMAKE_SOURCE_DIR}")
 add_test(NAME selene_tests COMMAND selene_tests)
+add_executable(selene_site_tests tests/test_site.cpp)
+target_link_libraries(selene_site_tests PRIVATE selene_core)
+add_test(NAME selene_site_tests COMMAND selene_site_tests)
