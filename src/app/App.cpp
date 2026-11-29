@@ -14,6 +14,8 @@
 #include <filesystem>
 #include <stdexcept>
 
+#include "site/RoadCheck.h"
+
 namespace fs = std::filesystem;
 
 namespace selene {

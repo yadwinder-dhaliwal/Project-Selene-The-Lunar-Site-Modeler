@@ -53,7 +53,8 @@ add_library(selene_core STATIC
   src/spline/Multires.cpp
   src/site/Site.cpp
   src/site/TerrainEdit.cpp
-  src/terrain/HeightGrid.cpp)
+  src/terrain/HeightGrid.cpp
+  src/site/RoadCheck.cpp)
 target_include_directories(selene_core PUBLIC src)
 target_link_libraries(selene_core PUBLIC glm)
 if(MSVC)
