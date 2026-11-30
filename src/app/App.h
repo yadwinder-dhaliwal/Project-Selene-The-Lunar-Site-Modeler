@@ -9,6 +9,7 @@
 #include "spline/LeastSquaresFit.h"
 #include "spline/Multires.h"
 #include "terrain/HeightGrid.h"
+#include "site/RoadCheck.h"
 
 #include <deque>
 #include <memory>
@@ -55,6 +56,7 @@ private:
     void toolClick(const glm::dvec2& uv);
     void finishRoad();
     void eraseAt(const glm::dvec2& uv);
+    void drawRoadPreview();
     void updateCursor();
     void focusOn(const glm::dvec2& uv);
 
@@ -118,6 +120,8 @@ private:
     double lastX_ = 0, lastY_ = 0, pressX_ = 0, pressY_ = 0;
     bool leftDown_ = false, sculpting_ = false;
     glm::dvec2 sculptUv_{0.5};
+    SegmentCheck hoverCheck_;
+    bool hoverCheckValid_ = false;
     bool hoverValid_ = false;
     glm::dvec2 hoverUv_{0.5};
     float pendingScroll_ = 0.0f;

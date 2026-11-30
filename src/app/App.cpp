@@ -1,5 +1,7 @@
 #include "app/App.h"
 #include "gfx/Frame.h"
+#include "site/RoadCheck.h"
+#include "site/Site.h"
 
 #include <glad/gl.h>
 #include <GLFW/glfw3.h>
@@ -13,8 +15,6 @@
 #include <cstdio>
 #include <filesystem>
 #include <stdexcept>
-
-#include "site/RoadCheck.h"
 
 namespace fs = std::filesystem;
 
@@ -219,10 +219,23 @@ void App::toolClick(const glm::dvec2& uv) {
     const TerrainFrame f = frame();
     switch (tool_) {
     case Tool::Road:
+        if (!draft_.empty()) {
+            const SegmentCheck c = checkRoadSegment(terrain_, draft_.back(), uv,
+                 rules_.maxRoadGradeDeg, rules_.vehicleMaxSlopeDeg, kUnitScale);
+            if (c.level == SegmentCheck::Extreme && !ImGui::GetIO().KeyShift) {
+                char buf[200];
+                std::snprintf(buf, sizeof buf,
+                            "Segment refused: avg %.1f deg, max %.1f deg (limit %.0f). Needs >= %.1f km of road. Shift+click to force.",
+                            c.avgGradeDeg, c.maxGradeDeg, rules_.maxRoadGradeDeg, c.minRouteM / 1000.0);
+                status_ = buf;
+                break;
+            }
+        }
         draft_.push_back(uv);
         siteRenderer_->setDraftRoad(draft_, roadWidth_, display_, f, vis_);
         status_ = "Road: " + std::to_string(draft_.size()) + " points (Enter to finish, Backspace to undo a point)";
         break;
+    
     case Tool::Pad: {
         pushUndo();
         Pad p;
@@ -314,7 +327,13 @@ void App::updateCursor() {
         r = sculptRadius_ * std::max(ms_.spacingX(editLevel()), ms_.spacingY(editLevel())) / kUnitScale;
         col = glm::vec3(0.95f, 0.75f, 0.25f);
         break;
-    case Tool::Road: r = std::max(15.0, 0.5 * roadWidth_); break;
+    case Tool::Road:
+        r = std::max(15.0, 0.5 * roadWidth_);
+        if (hoverCheckValid_)
+            col = hoverCheck_.level == SegmentCheck::Ok    ? glm::vec3(0.30f, 0.85f, 0.45f)
+                : hoverCheck_.level == SegmentCheck::Steep ? glm::vec3(0.95f, 0.75f, 0.25f)
+                                                           : glm::vec3(1.00f, 0.30f, 0.25f);
+        break;
     case Tool::Pad: r = padRadius_; outer = padRadius_ + padKeepOut_; break;
     case Tool::Habitat: case Tool::SolarArray: r = 12.0 * vis_.structureScale; break;
     case Tool::Erase: r = 60.0; col = glm::vec3(1.0f, 0.3f, 0.25f); break;
@@ -322,6 +341,47 @@ void App::updateCursor() {
     }
     const bool show = tool_ != Tool::Navigate && (hoverValid_ || sculpting_);
     siteRenderer_->setCursor(show, sculpting_ ? sculptUv_ : hoverUv_, r, outer, col, display_, f, vis_);
+}
+
+void App::drawRoadPreview() {
+    if (!hoverCheckValid_ || draft_.empty()) return;
+    const SegmentCheck& c = hoverCheck_;
+
+    const ImU32 col = c.level == SegmentCheck::Ok    ? IM_COL32( 80, 220, 120, 255)
+                    : c.level == SegmentCheck::Steep ? IM_COL32(240, 190,  60, 255)
+                                                     : IM_COL32(240,  70,  60, 255);
+
+    // Line from the last road point to the cursor, projected the same way the 3D view is.
+    ImGuiIO& io = ImGui::GetIO();
+    const float w = io.DisplaySize.x, h = io.DisplaySize.y;
+    if (w > 0 && h > 0) {
+        const glm::mat4 vp = camera_.projection(w / h) * camera_.view();
+        ImDrawList* dl = ImGui::GetBackgroundDrawList();
+        ImVec2 prev; bool havePrev = false;
+        const int N = 64;
+        for (int i = 0; i <= N; ++i) {
+            const glm::dvec2 uv = glm::mix(draft_.back(), hoverUv_, double(i) / N);
+            const glm::dvec3 p = display_.eval(std::clamp(uv.x, 0.0, 1.0), std::clamp(uv.y, 0.0, 1.0));
+            const glm::vec4 clip = vp * glm::vec4(float(p.x), float(p.y), float(p.z) * settings_.exaggeration, 1.0f);
+            if (clip.w <= 0.0f) { havePrev = false; continue; }      // behind the camera
+            const ImVec2 s((clip.x / clip.w * 0.5f + 0.5f) * w, (0.5f - clip.y / clip.w * 0.5f) * h);
+            if (havePrev) dl->AddLine(prev, s, col, 3.0f);
+            prev = s; havePrev = true;
+        }
+    }
+
+    // Tooltip next to the cursor.
+    ImGui::BeginTooltip();
+    ImGui::Text("Segment %.2f km, height change %+.0f m", c.lengthM / 1000.0, c.riseM);
+    ImGui::Text("Average %.1f deg, max %.1f deg (limit %.0f)", c.avgGradeDeg, c.maxGradeDeg, rules_.maxRoadGradeDeg);
+    if (c.level == SegmentCheck::Steep)
+        ImGui::TextColored(kGold, "%.0f m over the limit - will be flagged", c.steepLengthM);
+    if (c.level == SegmentCheck::Extreme) {
+        ImGui::TextColored(kRed, "Steeper than the vehicle can climb (%.0f deg).", rules_.vehicleMaxSlopeDeg);
+        ImGui::Text("Needs at least %.1f km of road (switchbacks).", c.minRouteM / 1000.0);
+        ImGui::TextDisabled("Shift+click to place anyway");
+    }
+    ImGui::EndTooltip();
 }
 
 void App::handleInput() {
@@ -348,6 +408,18 @@ void App::handleInput() {
 
     const bool overUi = io.WantCaptureMouse && !sculpting_;
     hoverValid_ = !overUi && pick(x, y, hoverUv_);
+
+    // Road tool: check the next segment before it's clicked.
+    hoverCheckValid_ = false;
+    if (tool_ == Tool::Road && hoverValid_ && !draft_.empty()) {
+        hoverCheck_ = checkRoadSegment(terrain_, draft_.back(), hoverUv_,
+                 rules_.maxRoadGradeDeg, rules_.vehicleMaxSlopeDeg, kUnitScale);
+        hoverCheckValid_ = true;
+        std::fprintf(stderr, "check: len %.0f m, rise %.0f m, avg %.1f, max %.1f | design %.1f, vehicle %.1f | level %d\n",
+             hoverCheck_.lengthM, hoverCheck_.riseM, hoverCheck_.avgGradeDeg, hoverCheck_.maxGradeDeg,
+             rules_.maxRoadGradeDeg, rules_.vehicleMaxSlopeDeg, int(hoverCheck_.level));
+    }
+
     if (overUi) { pendingScroll_ = 0; leftDown_ = false; updateCursor(); return; }
 
     int w, h;
@@ -412,6 +484,7 @@ void App::drawUI() {
     ImGui::Begin("Site plan");
     drawSitePanel();
     ImGui::End();
+    drawRoadPreview();
 }
 
 void App::drawTerrainPanel() {
@@ -587,11 +660,13 @@ void App::drawSitePanel() {
     if (ImGui::CollapsingHeader("Constraint rules")) {
         float g = float(rules_.maxRoadGradeDeg), hs = float(rules_.maxHabitatSlopeDeg);
         float ss = float(rules_.maxSolarSlopeDeg), ps = float(rules_.maxPadSlopeDeg);
+        float vm = float(rules_.vehicleMaxSlopeDeg);
         bool ch = false;
         ch |= ImGui::SliderFloat("Max road grade", &g, 2.0f, 30.0f, "%.0f deg");
         ch |= ImGui::SliderFloat("Max habitat slope", &hs, 1.0f, 30.0f, "%.0f deg");
         ch |= ImGui::SliderFloat("Max solar array slope", &ss, 1.0f, 30.0f, "%.0f deg");
         ch |= ImGui::SliderFloat("Max pad slope", &ps, 0.5f, 10.0f, "%.1f deg");
+        ch |= ImGui::SliderFloat("Vehicle max slope (LTV)", &vm, 5.0f, 35.0f, "%.0f deg");
         if (ch) {
             rules_.maxRoadGradeDeg = g; rules_.maxHabitatSlopeDeg = hs; rules_.maxSolarSlopeDeg = ss; rules_.maxPadSlopeDeg = ps;
             siteChanged();

@@ -92,10 +92,11 @@ Plane fitPlaneInDisk(const BSplineSurface& s, const TerrainFrame& f, const glm::
 // ---- Constraint checks ----------------------------------------------------------------------
 
 struct SiteRules {
-    double maxRoadGradeDeg = 12.0;
+    double maxRoadGradeDeg    = 15.0;   // design grade for roads (margin below the vehicle)
+    double vehicleMaxSlopeDeg = 20.0;   // NASA LTV slope requirement
     double maxHabitatSlopeDeg = 6.0;
-    double maxSolarSlopeDeg = 15.0;
-    double maxPadSlopeDeg = 2.0;
+    double maxSolarSlopeDeg   = 15.0;
+    double maxPadSlopeDeg     = 2.0;
 };
 
 enum class ViolationKind { RoadGrade, RoadKeepOut, StructureSlope, StructureKeepOut, StructureOnRoad, PadSlope, PadOverlap };

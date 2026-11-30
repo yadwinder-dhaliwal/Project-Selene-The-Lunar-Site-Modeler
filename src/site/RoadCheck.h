@@ -1,7 +1,8 @@
 #pragma once
 #include <glm/glm.hpp>
+#include "spline/BSplineSurface.h"
 
-class BSplineSurface;       //surface type
+namespace selene {
 
 struct SegmentCheck {
     enum Level { Ok, Steep, Extreme };
@@ -14,4 +15,5 @@ struct SegmentCheck {
     Level level = Ok;
 };
 
-SegmentCheck checkRoadSegment(const BSplineSurface& S, glm::dvec2 uvA, glm::dvec2 uvB, double maxGradeDeg, double sampleSpacingM = 30.0);
+SegmentCheck checkRoadSegment(const BSplineSurface& S, glm::dvec2 uvA, glm::dvec2 uvB, double limitDeg, double vehicleMaxDeg, double unitScale, double sampleSpacingM = 30.0);
+}
