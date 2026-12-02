@@ -1,5 +1,6 @@
 // Headless tests for Tier 1 multiresolution editing and Tier 2 site modeling.
 // Run: selene_site_tests (or ctest).
+#include "site/RoadCheck.h"
 #include "site/Site.h"
 #include "site/TerrainEdit.h"
 #include "spline/Multires.h"
@@ -218,16 +219,79 @@ static void testRoadGradeAndChecks() {
     }
     CHECK(worst < 0.5, "road grade from surface derivatives (worst %g deg)", worst);
 
+    // Capped grading (the default): the road is never moved more than maxCutFillM from the ground,
+    // so the steep crater wall keeps its slope and stays flagged instead of becoming a wall of fill.
+    {
+        MultiresSurface capped = ms;
+        GradeOptions gc;
+        gc.maxGradeDeg = 8; gc.smoothM = 600; gc.shoulderM = 250; gc.maxCutFillM = 40;
+        gradeRoad(capped, site.roads[0], f, gc);
+        const BSplineSurface s0 = ms.surface(ms.finest()), s1 = capped.surface(capped.finest());
+        double worstMove = 0;
+        for (const auto& s : r0.roadSamples[0])
+            worstMove = std::max(worstMove, std::abs(s1.eval(s.uv.x, s.uv.y).z - s0.eval(s.uv.x, s.uv.y).z) / 1e-3);
+        CHECK(worstMove < 40 * 1.25 + 2, "capped grading moves the road at most ~the cap (%g m)", worstMove);
+        const SiteReport rc = checkSite(site, s1, f, rules);
+        bool stillFlagged = false;
+        for (const auto& v : rc.violations) stillFlagged |= v.kind == ViolationKind::RoadGrade;
+        CHECK(stillFlagged, "a stretch too steep to grade within the cap stays flagged");
+
+        // Uncapped grading moves far more earth than capped grading on the same road.
+        MultiresSurface open = ms;
+        GradeOptions gu = gc;
+        gu.maxCutFillM = 1e9;
+        gradeRoad(open, site.roads[0], f, gu);
+        const Earthworks ec = earthworks(s0, s1, f), eu = earthworks(s0, open.surface(open.finest()), f);
+        CHECK(ec.cutM3 + ec.fillM3 < 0.5 * (eu.cutM3 + eu.fillM3), "the cap limits earthworks (%g vs %g m^3)",
+              ec.cutM3 + ec.fillM3, eu.cutM3 + eu.fillM3);
+    }
+
+    // Uncapped grading still enforces the grade along the profile (and levels the cross-section).
     GradeOptions go;
-    go.maxGradeDeg = 8; go.smoothM = 600; go.shoulderM = 250;
+    go.maxGradeDeg = 8; go.smoothM = 600; go.shoulderM = 250; go.maxCutFillM = 1e9;
     const double maxAfter = gradeRoad(ms, site.roads[0], f, go);
     const SiteReport r1 = checkSite(site, ms.surface(ms.finest()), f, rules);
-    CHECK(maxAfter < r0.roadMaxGradeDeg[0] * 0.75, "grading reduces the maximum grade (%g -> %g deg)", r0.roadMaxGradeDeg[0], maxAfter);
+    CHECK(maxAfter < r0.roadMaxGradeDeg[0] * 0.75, "uncapped grading reduces the maximum grade (%g -> %g deg)", r0.roadMaxGradeDeg[0], maxAfter);
     double cross0 = 0, cross1 = 0;
     for (const auto& s : r0.roadSamples[0]) cross0 += std::abs(s.crossDeg);
     for (const auto& s : r1.roadSamples[0]) cross1 += std::abs(s.crossDeg);
     CHECK(cross1 < 0.5 * cross0, "grading levels the cross-section (mean %g -> %g deg)",
           cross0 / r0.roadSamples[0].size(), cross1 / r1.roadSamples[0].size());
+}
+
+// A tilted plane rising at slopeDeg along x (heights in metres).
+static HeightGrid makeRamp(double slopeDeg, int n = 101, double spacing = 40.0) {
+    HeightGrid g;
+    g.width = g.height = n; g.spacing = spacing;
+    g.z.resize(size_t(n) * n);
+    const double k = std::tan(slopeDeg * 3.14159265358979 / 180.0);
+    for (int y = 0; y < n; ++y)
+        for (int x = 0; x < n; ++x) g.z[size_t(y) * n + x] = float(k * x * spacing);
+    return g;
+}
+
+static void testRoadSegmentCheck() {
+    struct Case { double slope; SegmentCheck::Level want; const char* name; };
+    const Case cases[] = {{0.0, SegmentCheck::Ok, "flat"}, {10.0, SegmentCheck::Ok, "10 deg"},
+                          {17.0, SegmentCheck::Steep, "17 deg"}, {25.0, SegmentCheck::Extreme, "25 deg"}};
+    for (const auto& c : cases) {
+        MultiresSurface ms;
+        ms.build(makeRamp(c.slope), 8, 8, 3, 1e-3);
+        const BSplineSurface s = ms.surface(ms.finest());
+        // Along x (straight up the slope), away from the edges.
+        const SegmentCheck r = checkRoadSegment(s, {0.2, 0.5}, {0.8, 0.5}, 15.0, 20.0, 1e-3);
+        CHECK(r.level == c.want, "%s ramp: level %d (max %.2f deg)", c.name, int(r.level), r.maxGradeDeg);
+        CHECK(std::abs(r.maxGradeDeg - c.slope) < 0.5, "%s ramp: max grade %.2f deg", c.name, r.maxGradeDeg);
+        CHECK(std::abs(r.lengthM - 0.6 * 4000.0) < 5.0, "%s ramp: length %.1f m", c.name, r.lengthM);
+        // Across the slope (along y) the grade is ~0 whatever the ramp.
+        const SegmentCheck across = checkRoadSegment(s, {0.5, 0.2}, {0.5, 0.8}, 15.0, 20.0, 1e-3);
+        CHECK(across.level == SegmentCheck::Ok && across.maxGradeDeg < 0.5, "%s ramp: across the slope %.2f deg", c.name, across.maxGradeDeg);
+    }
+    // Rim to rim over the crater: both ends at similar heights, but the walls in between are too steep.
+    MultiresSurface ms;
+    ms.build(makeTerrain(), 6, 6, 6, 1e-3);
+    const SegmentCheck crater = checkRoadSegment(ms.surface(ms.finest()), {0.15, 0.62}, {0.6, 0.62}, 15.0, 20.0, 1e-3);
+    CHECK(crater.maxGradeDeg > crater.avgGradeDeg + 5, "crossing the crater: max %.1f deg >> average %.1f deg", crater.maxGradeDeg, crater.avgGradeDeg);
 }
 
 static void testKeepOutAndPlacement() {
@@ -282,6 +346,7 @@ int main() {
     testPicking();
     testPadFlatten();
     testRoadGradeAndChecks();
+    testRoadSegmentCheck();
     testKeepOutAndPlacement();
     std::printf("%d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? EXIT_SUCCESS : EXIT_FAILURE;

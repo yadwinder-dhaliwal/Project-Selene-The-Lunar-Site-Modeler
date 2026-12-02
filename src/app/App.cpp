@@ -415,9 +415,6 @@ void App::handleInput() {
         hoverCheck_ = checkRoadSegment(terrain_, draft_.back(), hoverUv_,
                  rules_.maxRoadGradeDeg, rules_.vehicleMaxSlopeDeg, kUnitScale);
         hoverCheckValid_ = true;
-        std::fprintf(stderr, "check: len %.0f m, rise %.0f m, avg %.1f, max %.1f | design %.1f, vehicle %.1f | level %d\n",
-             hoverCheck_.lengthM, hoverCheck_.riseM, hoverCheck_.avgGradeDeg, hoverCheck_.maxGradeDeg,
-             rules_.maxRoadGradeDeg, rules_.vehicleMaxSlopeDeg, int(hoverCheck_.level));
     }
 
     if (overUi) { pendingScroll_ = 0; leftDown_ = false; updateCursor(); return; }
@@ -627,6 +624,11 @@ void App::drawSitePanel() {
             float sh = float(grade_.shoulderM), sm = float(grade_.smoothM);
             if (ImGui::SliderFloat("Shoulder", &sh, 50.0f, 600.0f, "%.0f m")) grade_.shoulderM = sh;
             if (ImGui::SliderFloat("Profile smoothing", &sm, 100.0f, 2000.0f, "%.0f m")) grade_.smoothM = sm;
+            float cf = float(grade_.maxCutFillM);
+            if (ImGui::SliderFloat("Max cut/fill", &cf, 0.0f, 200.0f, "%.0f m")) grade_.maxCutFillM = cf;
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Grading never moves the road more than this from the ground.\n"
+                                  "Stretches that would need more stay as they are and are flagged.");
         }
         if (ImGui::Button("Finish road")) finishRoad();
         ImGui::SameLine();
@@ -669,6 +671,7 @@ void App::drawSitePanel() {
         ch |= ImGui::SliderFloat("Vehicle max slope (LTV)", &vm, 5.0f, 35.0f, "%.0f deg");
         if (ch) {
             rules_.maxRoadGradeDeg = g; rules_.maxHabitatSlopeDeg = hs; rules_.maxSolarSlopeDeg = ss; rules_.maxPadSlopeDeg = ps;
+            rules_.vehicleMaxSlopeDeg = vm;
             siteChanged();
         }
     }

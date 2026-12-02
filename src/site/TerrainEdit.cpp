@@ -151,6 +151,18 @@ double gradeRoad(MultiresSurface& ms, const Road& road, const TerrainFrame& f, c
         }
     }
 
+    // never move the road more than maxCutFillM from the ground. Where the grade limit would
+    // need more (a road straight down a crater wall), the road keeps its natural slope and the
+    // constraint check flags it, instead of grading building cliffs of fill or cut.
+    const double cap = std::max(0.0, opt.maxCutFillM) * f.unitScale;
+    for (size_t k = 0; k < n; ++k) t[k] = std::clamp(t[k], h[k] - cap, h[k] + cap);
+
+    // Shoulder per sample: the base width plus the run of a side slope over the height change,
+    // so a 30 m fill gets a ~50 m embankment (at 30 deg) rather than a vertical step.
+    const double tanSide = std::tan(std::clamp(opt.sideSlopeDeg, 5.0, 85.0) * 3.14159265358979 / 180.0);
+    std::vector<double> shoulder(n);
+    for (size_t k = 0; k < n; ++k) shoulder[k] = opt.shoulderM + std::abs(t[k] - h[k]) / f.unitScale / tanSide;
+
     // 2. Every control point near the road gets the profile height of its closest road sample.
     std::vector<glm::dvec2> sm(n);
     glm::dvec2 bmin(1e30), bmax(-1e30);
@@ -159,7 +171,8 @@ double gradeRoad(MultiresSurface& ms, const Road& road, const TerrainFrame& f, c
     // road share the target, so the fully-weighted band is at least one control spacing wide.
     const int lvl = (opt.level < 0 || opt.level > ms.finest()) ? ms.finest() : opt.level;
     const double spacingM = std::max(ms.spacingX(lvl) / f.unitScale, ms.spacingY(lvl) / f.unitScale);
-    const double inner = std::max(0.5 * road.widthM, 0.75 * spacingM), reach = inner + opt.shoulderM;
+    const double inner = std::max(0.5 * road.widthM, 0.75 * spacingM);
+    const double reach = inner + *std::max_element(shoulder.begin(), shoulder.end());
     applyHeightTargets(ms, opt.level, f, [&](const glm::dvec2& uv, double& w, double& z) {
         const glm::dvec2 m = f.toMetres(uv);
         if (m.x < bmin.x - reach || m.y < bmin.y - reach || m.x > bmax.x + reach || m.y > bmax.y + reach) return false;
@@ -169,7 +182,7 @@ double gradeRoad(MultiresSurface& ms, const Road& road, const TerrainFrame& f, c
             const double d2 = glm::dot(dd, dd);
             if (d2 < best) { best = d2; bi = k; }
         }
-        w = falloff(std::sqrt(best), inner, opt.shoulderM);
+        w = falloff(std::sqrt(best), inner, shoulder[bi]);
         z = t[bi];
         return w > 0.0;
     });

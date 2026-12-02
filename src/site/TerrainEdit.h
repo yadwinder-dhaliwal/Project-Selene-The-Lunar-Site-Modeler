@@ -38,11 +38,16 @@ struct GradeOptions {
     double shoulderM = 150.0;    // falloff width beside the road
     double smoothM = 500.0;      // length of the moving average on the height profile
     double maxGradeDeg = 12.0;   // profile is clamped to this grade where the ends allow it
+    double maxCutFillM = 40.0;   // the road surface never moves more than this from the ground;
+                                 // stretches that would need more keep their slope and are flagged
+    double sideSlopeDeg = 30.0;  // embankment / cut side slope: the shoulder widens with the height change
     int level = -1;              // hierarchy level to edit; -1 = finest
 };
 
-// Cut and fill so the road's profile is smooth (and within maxGradeDeg where possible) and its
-// cross-section is level. Returns the road's new maximum grade in degrees.
+// Cut and fill so the road's cross-section is level and its profile is smooth, and within
+// maxGradeDeg where that costs at most maxCutFillM of cut or fill. Beside the road the terrain is
+// blended back over the shoulder, widened by the height change at the side slope, so big changes
+// become embankments instead of walls. Returns the road's new maximum grade in degrees.
 double gradeRoad(MultiresSurface& ms, const Road& road, const TerrainFrame& f, const GradeOptions& opt);
 
 // Pull the terrain inside the pad toward a plane (horizontal, or best fit), with a smooth falloff
