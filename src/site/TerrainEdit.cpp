@@ -173,15 +173,32 @@ double gradeRoad(MultiresSurface& ms, const Road& road, const TerrainFrame& f, c
     const double spacingM = std::max(ms.spacingX(lvl) / f.unitScale, ms.spacingY(lvl) / f.unitScale);
     const double inner = std::max(0.5 * road.widthM, 0.75 * spacingM);
     const double reach = inner + *std::max_element(shoulder.begin(), shoulder.end());
+
+    // Bucket the road samples in a grid of reach-sized cells, so each control point only compares
+    // against samples in its own and the 8 neighbouring cells instead of the whole road. Any sample
+    // that can give a non-zero weight is within reach, so it is always in those 9 cells.
+    const double cell = std::max(reach, 1.0);
+    const int gx = int((bmax.x - bmin.x) / cell) + 1, gy = int((bmax.y - bmin.y) / cell) + 1;
+    std::vector<std::vector<unsigned>> buckets(size_t(gx) * gy);
+    for (size_t k = 0; k < n; ++k) {
+        const int cx = std::min(gx - 1, int((sm[k].x - bmin.x) / cell));
+        const int cy = std::min(gy - 1, int((sm[k].y - bmin.y) / cell));
+        buckets[size_t(cy) * gx + cx].push_back(unsigned(k));
+    }
+
     applyHeightTargets(ms, opt.level, f, [&](const glm::dvec2& uv, double& w, double& z) {
         const glm::dvec2 m = f.toMetres(uv);
         if (m.x < bmin.x - reach || m.y < bmin.y - reach || m.x > bmax.x + reach || m.y > bmax.y + reach) return false;
+        const int cx = int(std::floor((m.x - bmin.x) / cell)), cy = int(std::floor((m.y - bmin.y) / cell));
         double best = 1e30; size_t bi = 0;
-        for (size_t k = 0; k < n; ++k) {
-            const glm::dvec2 dd = m - sm[k];
-            const double d2 = glm::dot(dd, dd);
-            if (d2 < best) { best = d2; bi = k; }
-        }
+        for (int y = std::max(0, cy - 1); y <= std::min(gy - 1, cy + 1); ++y)
+            for (int x = std::max(0, cx - 1); x <= std::min(gx - 1, cx + 1); ++x)
+                for (unsigned k : buckets[size_t(y) * gx + x]) {
+                    const glm::dvec2 dd = m - sm[k];
+                    const double d2 = glm::dot(dd, dd);
+                    if (d2 < best) { best = d2; bi = k; }
+                }
+        if (best >= reach * reach) return false;   // nothing within reach: weight 0
         w = falloff(std::sqrt(best), inner, shoulder[bi]);
         z = t[bi];
         return w > 0.0;
