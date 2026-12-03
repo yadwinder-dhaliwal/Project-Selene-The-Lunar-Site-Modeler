@@ -30,6 +30,7 @@ struct RenderSettings {
     float textureGain = 1.0f;
     bool shadows = true;
     int pcfRadius = 2;
+    bool spaceSky = true;           // black sky with stars (off: the old plain blue background)
 };
 
 class TerrainRenderer {

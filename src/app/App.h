@@ -2,6 +2,7 @@
 #include "app/Camera.h"
 #include "gfx/ShadowMap.h"
 #include "gfx/SiteRenderer.h"
+#include "gfx/Sky.h"
 #include "gfx/TerrainRenderer.h"
 #include "gfx/Texture.h"
 #include "site/Site.h"
@@ -113,6 +114,7 @@ private:
     std::unique_ptr<TerrainRenderer> renderer_;   // own GL objects; released before the context
     std::unique_ptr<SiteRenderer> siteRenderer_;
     std::unique_ptr<ShadowMap> shadow_;
+    std::unique_ptr<Sky> sky_;
     int shadowSize_ = 4096;
     bool shadowFocus_ = true;
     RenderSettings settings_;

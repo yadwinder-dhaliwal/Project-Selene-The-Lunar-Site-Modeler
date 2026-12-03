@@ -31,6 +31,7 @@ App::~App() {
     albedo_.release();
     shadow_.reset();
     siteRenderer_.reset();
+    sky_.reset();
     renderer_.reset();
     if (window_) {
         ImGui_ImplOpenGL3_Shutdown();
@@ -592,6 +593,7 @@ void App::drawTerrainPanel() {
         ImGui::Checkbox("Control net", &settings_.showControlNet); ImGui::SameLine();
         ImGui::Checkbox("Wireframe", &settings_.wireframe); ImGui::SameLine();
         ImGui::Checkbox("Height colours", &settings_.heightTint);
+        ImGui::Checkbox("Space sky (stars)", &settings_.spaceSky);
         ImGui::BeginDisabled(!albedo_.valid());
         ImGui::Checkbox("Orbital image", &settings_.useTexture);
         ImGui::SameLine();
@@ -871,6 +873,8 @@ void App::run(const std::string& initialDataset) {
     siteRenderer_->init(root_ + "/shaders");
     shadow_ = std::make_unique<ShadowMap>();
     shadow_->init(shadowSize_);
+    sky_ = std::make_unique<Sky>();
+    sky_->init();
     scanDatasets();
 
     std::string start = initialDataset;
@@ -900,6 +904,7 @@ void App::run(const std::string& initialDataset) {
             in.site = siteRenderer_.get();
             in.shadow = shadow_.get();
             in.albedo = &albedo_;
+            in.sky = sky_.get();
             in.rs = settings_;
             in.vis = vis_;
             in.unitScale = kUnitScale;

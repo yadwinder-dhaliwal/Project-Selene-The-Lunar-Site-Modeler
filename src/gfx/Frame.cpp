@@ -36,8 +36,10 @@ void renderFrame(const FrameInputs& in) {
 
     glBindFramebuffer(GL_FRAMEBUFFER, in.targetFbo);
     glViewport(0, 0, in.width, in.height);
-    glClearColor(0.027f, 0.039f, 0.098f, 1.0f);
+    if (rs.spaceSky) glClearColor(0.0f, 0.0f, 0.0f, 1.0f);   // airless sky: black even in daylight
+    else glClearColor(0.027f, 0.039f, 0.098f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    if (rs.spaceSky && in.sky) in.sky->render(in.view, in.proj, float(in.height) / 1200.0f + 0.4f);
     in.terrain->render(in.view, in.proj, in.eye, rs, info, in.albedo);
     if (in.site && rs.view != TerrainView::RawData)
         in.site->render(in.view, in.proj, in.eye, rs, in.vis, info, shadowSize, in.unitScale);

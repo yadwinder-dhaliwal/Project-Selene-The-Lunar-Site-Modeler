@@ -3,6 +3,7 @@
 // same code can render offscreen (screenshots, headless checks).
 
 #include "gfx/ShadowMap.h"
+#include "gfx/Sky.h"
 #include "gfx/SiteRenderer.h"
 #include "gfx/TerrainRenderer.h"
 #include "gfx/Texture.h"
@@ -14,6 +15,7 @@ struct FrameInputs {
     SiteRenderer* site = nullptr;          // optional
     ShadowMap* shadow = nullptr;           // optional
     const Texture2D* albedo = nullptr;     // optional
+    const Sky* sky = nullptr;              // optional star field
     RenderSettings rs;
     SiteVisualSettings vis;
     double unitScale = 1e-3;

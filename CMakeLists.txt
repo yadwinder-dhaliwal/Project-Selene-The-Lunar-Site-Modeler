@@ -76,6 +76,7 @@ add_executable(selene
   src/gfx/SiteRenderer.cpp
   src/gfx/ShadowMap.cpp
   src/gfx/Texture.cpp
+  src/gfx/Sky.cpp
   src/gfx/Frame.cpp)
 target_include_directories(selene PRIVATE thirdparty/stb)
 target_link_libraries(selene PRIVATE selene_core imgui glad glfw OpenGL::GL)
