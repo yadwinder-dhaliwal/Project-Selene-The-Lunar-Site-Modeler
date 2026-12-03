@@ -99,6 +99,7 @@ private:
     std::vector<glm::dvec2> draft_;          // points of the road being drawn
     int focusViolation_ = -1;
     bool violationsWindow_ = false;          // the violations list in its own movable window
+    bool presentation_ = false;              // H: hide every panel, show only the scene
     void drawViolationList();
 
     // Tools

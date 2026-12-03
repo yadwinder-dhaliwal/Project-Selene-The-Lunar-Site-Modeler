@@ -67,12 +67,47 @@ void App::initWindow() {
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGui::StyleColorsDark();
+    // Neutral dark-grey theme with low-Sun gold accents (sliders, checkmarks, active items).
     ImGuiStyle& st = ImGui::GetStyle();
-    st.WindowRounding = 6.0f; st.FrameRounding = 4.0f; st.GrabRounding = 4.0f;
-    st.Colors[ImGuiCol_WindowBg] = ImVec4(0.043f, 0.063f, 0.149f, 0.94f);   // deep-space navy
-    st.Colors[ImGuiCol_SliderGrab] = kGold;                                  // low-Sun gold
-    st.Colors[ImGuiCol_CheckMark] = kGold;
-    st.Colors[ImGuiCol_Header] = ImVec4(0.20f, 0.26f, 0.45f, 0.8f);
+    st.WindowRounding = 8.0f; st.ChildRounding = 6.0f; st.FrameRounding = 5.0f; st.PopupRounding = 6.0f;
+    st.GrabRounding = 5.0f; st.ScrollbarRounding = 6.0f;
+    st.WindowPadding = ImVec2(10, 10); st.FramePadding = ImVec2(8, 4); st.ItemSpacing = ImVec2(8, 6);
+    st.WindowBorderSize = 1.0f; st.FrameBorderSize = 0.0f; st.GrabMinSize = 10.0f;
+    auto grey = [](float v, float a = 1.0f) { return ImVec4(v, v, v * 1.06f, a); };
+    const ImVec4 goldSoft(kGold.x, kGold.y, kGold.z, 0.45f);
+    ImVec4* c = st.Colors;
+    c[ImGuiCol_Text]                 = ImVec4(0.90f, 0.90f, 0.88f, 1.0f);
+    c[ImGuiCol_TextDisabled]         = ImVec4(0.52f, 0.52f, 0.55f, 1.0f);
+    c[ImGuiCol_WindowBg]             = grey(0.095f, 0.92f);
+    c[ImGuiCol_ChildBg]              = grey(0.0f, 0.0f);
+    c[ImGuiCol_PopupBg]              = grey(0.085f, 0.97f);
+    c[ImGuiCol_Border]               = ImVec4(1.0f, 1.0f, 1.0f, 0.08f);
+    c[ImGuiCol_FrameBg]              = grey(0.17f);
+    c[ImGuiCol_FrameBgHovered]       = grey(0.22f);
+    c[ImGuiCol_FrameBgActive]        = grey(0.26f);
+    c[ImGuiCol_TitleBg]              = grey(0.07f);
+    c[ImGuiCol_TitleBgActive]        = grey(0.12f);
+    c[ImGuiCol_TitleBgCollapsed]     = grey(0.07f, 0.8f);
+    c[ImGuiCol_Header]               = grey(0.19f);
+    c[ImGuiCol_HeaderHovered]        = grey(0.25f);
+    c[ImGuiCol_HeaderActive]         = grey(0.29f);
+    c[ImGuiCol_Button]               = grey(0.20f);
+    c[ImGuiCol_ButtonHovered]        = grey(0.27f);
+    c[ImGuiCol_ButtonActive]         = goldSoft;
+    c[ImGuiCol_SliderGrab]           = kGold;                                 // low-Sun gold
+    c[ImGuiCol_SliderGrabActive]     = ImVec4(1.0f, 0.80f, 0.40f, 1.0f);
+    c[ImGuiCol_CheckMark]            = kGold;
+    c[ImGuiCol_Separator]            = ImVec4(1.0f, 1.0f, 1.0f, 0.08f);
+    c[ImGuiCol_SeparatorHovered]     = goldSoft;
+    c[ImGuiCol_SeparatorActive]      = kGold;
+    c[ImGuiCol_ResizeGrip]           = ImVec4(1.0f, 1.0f, 1.0f, 0.06f);
+    c[ImGuiCol_ResizeGripHovered]    = goldSoft;
+    c[ImGuiCol_ResizeGripActive]     = kGold;
+    c[ImGuiCol_ScrollbarBg]          = ImVec4(0.0f, 0.0f, 0.0f, 0.15f);
+    c[ImGuiCol_ScrollbarGrab]        = grey(0.28f);
+    c[ImGuiCol_ScrollbarGrabHovered] = grey(0.34f);
+    c[ImGuiCol_ScrollbarGrabActive]  = grey(0.40f);
+    c[ImGuiCol_TextSelectedBg]       = goldSoft;
     // Use a proper system font instead of ImGui's pixel font, scaled for high-DPI screens.
     float xscale = 1.0f, yscale = 1.0f;
     glfwGetWindowContentScale(window_, &xscale, &yscale);
@@ -447,6 +482,7 @@ void App::handleInput() {
             if (ImGui::IsKeyPressed(ImGuiKey_Backspace) && !draft_.empty()) { draft_.pop_back(); siteChanged(); }
             if (ImGui::IsKeyPressed(ImGuiKey_Escape)) { draft_.clear(); siteChanged(); }
         }
+        if (!io.KeyCtrl && !io.WantCaptureKeyboard && ImGui::IsKeyPressed(ImGuiKey_H, false)) presentation_ = !presentation_;
         if (!io.KeyCtrl && !io.WantCaptureKeyboard) {
             const ImGuiKey keys[7] = {ImGuiKey_1, ImGuiKey_2, ImGuiKey_3, ImGuiKey_4, ImGuiKey_5, ImGuiKey_6, ImGuiKey_7};
             for (int k = 0; k < 7; ++k) if (ImGui::IsKeyPressed(keys[k], false)) tool_ = Tool(k);
@@ -540,6 +576,17 @@ void App::handleInput() {
 // ---------------------------------------------------------------------------------------------
 
 void App::drawUI() {
+    if (presentation_) {
+        // Presentation mode: only the scene (and the road preview while drawing), plus a faint hint.
+        const ImGuiViewport* vp = ImGui::GetMainViewport();
+        const char* hint = "H: show panels";
+        const ImVec2 size = ImGui::CalcTextSize(hint);
+        ImGui::GetForegroundDrawList()->AddText(ImVec2(vp->Pos.x + 14, vp->Pos.y + vp->Size.y - size.y - 12),
+                                                IM_COL32(255, 255, 255, 90), hint);
+        drawRoadPreview();
+        return;
+    }
+
     ImGui::SetNextWindowPos(ImVec2(12, 12), ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowSize(ImVec2(380, 0), ImGuiCond_FirstUseEver);
     ImGui::Begin("Project Selene");
@@ -549,6 +596,8 @@ void App::drawUI() {
     drawTerrainPanel();
     ImGui::Separator();
     ImGui::Text("%.0f fps", ImGui::GetIO().Framerate);
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Presentation mode (H)")) presentation_ = true;
     if (!status_.empty()) ImGui::TextWrapped("%s", status_.c_str());
     ImGui::End();
 
