@@ -13,6 +13,8 @@
 #include "spline/Multires.h"
 
 #include <functional>
+#include <string>
+#include <vector>
 
 namespace selene {
 
@@ -57,5 +59,14 @@ Plane flattenPad(MultiresSurface& ms, const Pad& pad, const TerrainFrame& f, dou
 // Earthworks between two height grids of the same surface footprint: volumes in cubic metres.
 struct Earthworks { double cutM3 = 0, fillM3 = 0; };
 Earthworks earthworks(const BSplineSurface& before, const BSplineSurface& after, const TerrainFrame& f, int res = 256);
+
+// Terrain edits saved next to a site plan: the offsets of every hierarchy level (they hold
+// sculpting, pad flattening and road grading) plus the hierarchy shape they belong to.
+struct TerrainEdits {
+    int baseCtrl = 0, numLevels = 0;
+    std::vector<std::vector<double>> offsets;
+};
+void saveTerrainEdits(const std::string& path, const TerrainEdits& e);   // binary; throws on I/O errors
+bool loadTerrainEdits(const std::string& path, TerrainEdits& e);         // false if missing or not valid
 
 } // namespace selene

@@ -118,7 +118,7 @@ void App::loadDataset(const std::string& basePath) {
     status_ = "Loaded " + fs::path(basePath).filename().string() + (albedo_.valid() ? " (with image)" : "");
 }
 
-void App::rebuildHierarchy() {
+void App::rebuildHierarchy(bool reapplyEarthworks) {
     // Keep the finest level within the data's resolution.
     const int maxN = std::min(grid_.width, grid_.height);
     baseCtrl_ = std::clamp(baseCtrl_, 4, std::max(4, maxN));
@@ -130,7 +130,7 @@ void App::rebuildHierarchy() {
     renderer_->invalidateReference();
     editLevel_ = std::clamp(editLevel_, 0, ms_.finest());
     if (viewLevel_ > ms_.finest()) viewLevel_ = -1;
-    reapplySiteEarthworks();
+    if (reapplyEarthworks) reapplySiteEarthworks();
     undo_.clear(); redo_.clear();
     terrainChanged(true);
 }
@@ -343,7 +343,53 @@ void App::updateCursor() {
     siteRenderer_->setCursor(show, sculpting_ ? sculptUv_ : hoverUv_, r, outer, col, display_, f, vis_);
 }
 
+bool App::toScreen(const glm::dvec2& uv, glm::vec2& out) const {
+    const ImGuiIO& io = ImGui::GetIO();
+    const float w = io.DisplaySize.x, h = io.DisplaySize.y;
+    if (w <= 0 || h <= 0) return false;
+    const glm::mat4 vp = camera_.projection(w / h) * camera_.view();
+    const glm::dvec3 p = display_.eval(std::clamp(uv.x, 0.0, 1.0), std::clamp(uv.y, 0.0, 1.0));
+    const glm::vec4 c = vp * glm::vec4(float(p.x), float(p.y), float(p.z) * settings_.exaggeration, 1.0f);
+    if (c.w <= 0.0f) return false;                                   // behind the camera
+    out = glm::vec2((c.x / c.w * 0.5f + 0.5f) * w, (0.5f - c.y / c.w * 0.5f) * h);
+    return true;
+}
+
+bool App::findRoadPoint(double mx, double my, int& road, int& point) const {
+    // Pick in screen space so grabbing feels the same at any zoom.
+    const double tolPx = 14.0;   // pixels
+    double best = tolPx * tolPx;
+    bool found = false;
+    glm::vec2 s;
+    auto test = [&](const glm::dvec2& uv, int r, int i) {
+        if (!toScreen(uv, s)) return;
+        const double d2 = (s.x - mx) * (s.x - mx) + (s.y - my) * (s.y - my);
+        if (d2 < best) { best = d2; road = r; point = i; found = true; }
+    };
+    for (size_t i = 0; i < draft_.size(); ++i) test(draft_[i], -1, int(i));
+    for (size_t k = 0; k < site_.roads.size(); ++k)
+        for (size_t i = 0; i < site_.roads[k].points.size(); ++i) test(site_.roads[k].points[i], int(k), int(i));
+    return found;
+}
+
 void App::drawRoadPreview() {
+    // Road tool: show every road point as a handle that can be dragged.
+    if (tool_ == Tool::Road) {
+        ImDrawList* dl = ImGui::GetBackgroundDrawList();
+        glm::vec2 s;
+        auto handle = [&](const glm::dvec2& uv, bool draft, bool active) {
+            if (!toScreen(uv, s)) return;
+            const float r = active ? 7.0f : 5.0f;
+            const ImU32 fill = active ? IM_COL32(255, 210, 80, 255) : draft ? IM_COL32(255, 255, 255, 235) : IM_COL32(120, 200, 255, 235);
+            dl->AddCircleFilled(ImVec2(s.x, s.y), r, fill);
+            dl->AddCircle(ImVec2(s.x, s.y), r, IM_COL32(0, 0, 0, 170), 0, 1.5f);
+        };
+        for (size_t k = 0; k < site_.roads.size(); ++k)
+            for (size_t i = 0; i < site_.roads[k].points.size(); ++i)
+                handle(site_.roads[k].points[i], false, dragRoad_ == int(k) && dragPoint_ == int(i));
+        for (size_t i = 0; i < draft_.size(); ++i) handle(draft_[i], true, dragRoad_ == -1 && dragPoint_ == int(i));
+    }
+
     if (!hoverCheckValid_ || draft_.empty()) return;
     const SegmentCheck& c = hoverCheck_;
 
@@ -406,12 +452,13 @@ void App::handleInput() {
         }
     }
 
-    const bool overUi = io.WantCaptureMouse && !sculpting_;
+    if (tool_ != Tool::Road) dragPoint_ = -1;   // a tool switch ends any drag
+    const bool overUi = io.WantCaptureMouse && !sculpting_ && dragPoint_ < 0;
     hoverValid_ = !overUi && pick(x, y, hoverUv_);
 
     // Road tool: check the next segment before it's clicked.
     hoverCheckValid_ = false;
-    if (tool_ == Tool::Road && hoverValid_ && !draft_.empty()) {
+    if (tool_ == Tool::Road && hoverValid_ && !draft_.empty() && dragPoint_ < 0) {
         hoverCheck_ = checkRoadSegment(terrain_, draft_.back(), hoverUv_,
                  rules_.maxRoadGradeDeg, rules_.vehicleMaxSlopeDeg, kUnitScale);
         hoverCheckValid_ = true;
@@ -437,6 +484,22 @@ void App::handleInput() {
         if (L && !leftDown_) {                       // press
             pressX_ = x; pressY_ = y;
             if (tool_ == Tool::Sculpt && hoverValid_) { pushUndo(); sculpting_ = true; sculptUv_ = hoverUv_; }
+            // Road tool: pressing on an existing point grabs it (Shift+click adds a new point instead).
+            if (tool_ == Tool::Road && !shift && findRoadPoint(x, y, dragRoad_, dragPoint_)) {
+                dragMoved_ = false;
+                if (dragRoad_ >= 0) pushUndo();      // moving a finished road is undoable
+            }
+        }
+        if (L && dragPoint_ >= 0 && hoverValid_ && (dx != 0.0f || dy != 0.0f)) {   // drag a road point
+            if (dragRoad_ < 0) {
+                if (dragPoint_ < int(draft_.size())) draft_[size_t(dragPoint_)] = hoverUv_;
+            } else if (dragRoad_ < int(site_.roads.size())) {
+                Road& r = site_.roads[size_t(dragRoad_)];
+                r.points[size_t(dragPoint_)] = hoverUv_;
+                try { r.rebuild(frame()); } catch (const std::exception& e) { status_ = e.what(); }
+            }
+            dragMoved_ = true;
+            siteChanged();
         }
         if (L && sculpting_ && dy != 0.0f) {          // drag: up raises, down lowers
             const double spacingKm = std::max(ms_.spacingX(editLevel()), ms_.spacingY(editLevel()));
@@ -447,6 +510,19 @@ void App::handleInput() {
         }
         if (!L && leftDown_) {                       // release
             if (sculpting_) { sculpting_ = false; terrainChanged(true); }
+            else if (dragPoint_ >= 0) {
+                const bool finished = dragRoad_ >= 0 && dragRoad_ < int(site_.roads.size());
+                if (!dragMoved_) {
+                    if (finished && !undo_.empty()) undo_.pop_back();   // a click without a move changes nothing
+                } else if (finished && site_.roads[size_t(dragRoad_)].graded) {
+                    site_.roads[size_t(dragRoad_)].graded = false;
+                    status_ = "Road point moved. Its old grading stays in the terrain: Grade it again (Objects), or Ctrl+Z.";
+                } else {
+                    status_ = finished ? "Road point moved" : "Draft point moved";
+                }
+                dragPoint_ = dragRoad_ = -1;
+                siteChanged();
+            }
             else if (std::hypot(x - pressX_, y - pressY_) < 5.0) {
                 glm::dvec2 uv;
                 if (pick(x, y, uv)) toolClick(uv);
@@ -617,7 +693,9 @@ void App::drawSitePanel() {
         break;
     case Tool::Road:
         ImGui::TextWrapped("Click points; the road is a cubic B-spline c(t) through them in (u, v), draped as S(c(t)). "
-                           "Enter finishes, Backspace removes a point, Esc cancels.");
+                           "Enter finishes, Backspace removes a point, Esc cancels. "
+                           "Drag any road point to move it (Shift+click adds a point there instead). "
+                           "Tip: untick 'Grade when finished' to shape a road before grading it.");
         ImGui::SliderFloat("Road width", &roadWidth_, 10.0f, 120.0f, "%.0f m");
         ImGui::Checkbox("Grade when finished", &autoGrade_);
         {
@@ -747,9 +825,13 @@ void App::drawSitePanel() {
         if (ch) siteChanged();
     }
     const std::string sitePath = datasetPath_ + ".site";
+    const std::string terrainPath = datasetPath_ + ".terrain";   // sculpting, pads and grading as edited
     if (ImGui::Button("Save site")) {
-        try { site_.save(sitePath); status_ = "Saved " + fs::path(sitePath).filename().string(); }
-        catch (const std::exception& e) { status_ = e.what(); }
+        try {
+            site_.save(sitePath);
+            saveTerrainEdits(terrainPath, {baseCtrl_, numLevels_, ms_.saveOffsets()});
+            status_ = "Saved " + fs::path(sitePath).filename().string() + " and terrain edits";
+        } catch (const std::exception& e) { status_ = e.what(); }
     }
     ImGui::SameLine();
     if (ImGui::Button("Load site")) {
@@ -757,8 +839,21 @@ void App::drawSitePanel() {
             Site s = Site::load(sitePath, f);
             site_ = s;
             draft_.clear();
-            rebuildHierarchy();   // fresh fit, then pads and graded roads are re-applied in order
-            status_ = "Loaded " + fs::path(sitePath).filename().string() + " (pads and graded roads re-applied)";
+            TerrainEdits te;
+            const bool haveTerrain = loadTerrainEdits(terrainPath, te);
+            if (haveTerrain) { baseCtrl_ = te.baseCtrl; numLevels_ = te.numLevels; }
+            rebuildHierarchy(!haveTerrain);   // fresh fit; without saved edits, pads and graded roads are re-applied
+            bool restored = haveTerrain && te.offsets.size() == size_t(ms_.numLevels());
+            for (int k = 0; restored && k < ms_.numLevels(); ++k) restored = te.offsets[k].size() == ms_.offsets(k).size();
+            if (restored) {
+                ms_.restoreOffsets(te.offsets);   // the terrain exactly as saved, sculpting included
+                terrainChanged(true);
+            } else if (haveTerrain) {
+                reapplySiteEarthworks();          // saved edits don't fit this hierarchy: fall back
+                terrainChanged(true);
+            }
+            status_ = "Loaded " + fs::path(sitePath).filename().string() +
+                      (restored ? " with terrain edits" : " (pads and graded roads re-applied)");
         } catch (const std::exception& e) { status_ = e.what(); }
     }
     ImGui::SameLine();

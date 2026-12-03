@@ -1,0 +1,8 @@
+width 751
+height 751
+spacing_m 40.0
+source LDEM_80S_40MPP_ADJ.TIF
+center_lat -89.67
+center_lon 129.78
+center_x_m 7690.2
+center_y_m -6402.7

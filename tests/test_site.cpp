@@ -270,6 +270,31 @@ static HeightGrid makeRamp(double slopeDeg, int n = 101, double spacing = 40.0) 
     return g;
 }
 
+static void testTerrainEditsRoundTrip() {
+    const HeightGrid g = makeTerrain();
+    MultiresSurface ms;
+    ms.build(g, 6, 6, 5, 1e-3);
+    const TerrainFrame f{ms.extentX(), ms.extentY(), 1e-3};
+    sculpt(ms, 2, f, {0.4, 0.6}, 800.0, 0.05);      // +50 m bump at a coarse level
+    sculpt(ms, ms.finest(), f, {0.7, 0.3}, 200.0, -0.02);
+    const std::string path = (std::filesystem::temp_directory_path() / "selene_test.terrain").string();
+    saveTerrainEdits(path, {6, 5, ms.saveOffsets()});
+
+    MultiresSurface fresh;
+    fresh.build(g, 6, 6, 5, 1e-3);
+    TerrainEdits te;
+    CHECK(loadTerrainEdits(path, te), "terrain edits load");
+    CHECK(te.baseCtrl == 6 && te.numLevels == 5 && te.offsets.size() == 5, "terrain edits header");
+    fresh.restoreOffsets(te.offsets);
+    const BSplineSurface a = ms.surface(ms.finest()), b = fresh.surface(fresh.finest());
+    double worst = 0;
+    for (int j = 0; j <= 50; ++j)
+        for (int i = 0; i <= 50; ++i) worst = std::max(worst, std::abs(a.eval(i / 50.0, j / 50.0).z - b.eval(i / 50.0, j / 50.0).z));
+    CHECK(worst < 1e-12, "sculpted terrain restored exactly (%g)", worst);
+    CHECK(!loadTerrainEdits(path + ".missing", te), "missing terrain file is reported");
+    std::filesystem::remove(path);
+}
+
 static void testRoadSegmentCheck() {
     struct Case { double slope; SegmentCheck::Level want; const char* name; };
     const Case cases[] = {{0.0, SegmentCheck::Ok, "flat"}, {10.0, SegmentCheck::Ok, "10 deg"},
@@ -347,6 +372,7 @@ int main() {
     testPadFlatten();
     testRoadGradeAndChecks();
     testRoadSegmentCheck();
+    testTerrainEditsRoundTrip();
     testKeepOutAndPlacement();
     std::printf("%d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? EXIT_SUCCESS : EXIT_FAILURE;

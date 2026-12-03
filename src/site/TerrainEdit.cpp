@@ -2,6 +2,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <fstream>
+#include <stdexcept>
 #include <limits>
 
 namespace selene {
@@ -239,6 +242,42 @@ Earthworks earthworks(const BSplineSurface& before, const BSplineSurface& after,
         if (dz > 0) e.fillM3 += dz * cell; else e.cutM3 -= dz * cell;
     }
     return e;
+}
+
+static const char kTerrainMagic[8] = {'S', 'E', 'L', 'T', 'E', 'R', '1', '\n'};
+
+void saveTerrainEdits(const std::string& path, const TerrainEdits& e) {
+    std::ofstream out(path, std::ios::binary);
+    if (!out) throw std::runtime_error("cannot write " + path);
+    out.write(kTerrainMagic, sizeof kTerrainMagic);
+    const std::int32_t head[3] = {e.baseCtrl, e.numLevels, std::int32_t(e.offsets.size())};
+    out.write(reinterpret_cast<const char*>(head), sizeof head);
+    for (const auto& level : e.offsets) {
+        const std::uint64_t n = level.size();
+        out.write(reinterpret_cast<const char*>(&n), sizeof n);
+        out.write(reinterpret_cast<const char*>(level.data()), std::streamsize(n * sizeof(double)));
+    }
+    if (!out) throw std::runtime_error("error writing " + path);
+}
+
+bool loadTerrainEdits(const std::string& path, TerrainEdits& e) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return false;
+    char magic[sizeof kTerrainMagic];
+    std::int32_t head[3];
+    if (!in.read(magic, sizeof magic) || !std::equal(magic, magic + sizeof magic, kTerrainMagic)) return false;
+    if (!in.read(reinterpret_cast<char*>(head), sizeof head) || head[2] < 0 || head[2] > 64) return false;
+    TerrainEdits t;
+    t.baseCtrl = head[0]; t.numLevels = head[1];
+    t.offsets.resize(size_t(head[2]));
+    for (auto& level : t.offsets) {
+        std::uint64_t n = 0;
+        if (!in.read(reinterpret_cast<char*>(&n), sizeof n) || n > (1u << 26)) return false;
+        level.resize(size_t(n));
+        if (!in.read(reinterpret_cast<char*>(level.data()), std::streamsize(n * sizeof(double)))) return false;
+    }
+    e = std::move(t);
+    return true;
 }
 
 } // namespace selene

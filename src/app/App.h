@@ -33,7 +33,7 @@ private:
     void initWindow();
     void scanDatasets();
     void loadDataset(const std::string& basePath);
-    void rebuildHierarchy();          // refit every level (clears sculpt edits, re-applies site earthworks)
+    void rebuildHierarchy(bool reapplyEarthworks = true);   // refit every level (clears sculpt edits; by default re-applies site earthworks)
     void reapplySiteEarthworks();     // flatten pads and grade graded roads, in that order
 
     // Change propagation
@@ -57,6 +57,8 @@ private:
     void finishRoad();
     void eraseAt(const glm::dvec2& uv);
     void drawRoadPreview();
+    bool toScreen(const glm::dvec2& uv, glm::vec2& out) const;                  // surface (u, v) -> window pixels
+    bool findRoadPoint(double mx, double my, int& road, int& point) const;     // road point under the mouse
     void updateCursor();
     void focusOn(const glm::dvec2& uv);
 
@@ -122,6 +124,9 @@ private:
     glm::dvec2 sculptUv_{0.5};
     SegmentCheck hoverCheck_;
     bool hoverCheckValid_ = false;
+    int dragRoad_ = -1;                      // road whose point is being dragged: -1 = the draft, else index into site_.roads
+    int dragPoint_ = -1;                     // index of the dragged point, -1 = not dragging
+    bool dragMoved_ = false;
     bool hoverValid_ = false;
     glm::dvec2 hoverUv_{0.5};
     float pendingScroll_ = 0.0f;
