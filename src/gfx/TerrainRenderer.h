@@ -31,6 +31,9 @@ struct RenderSettings {
     bool shadows = true;
     int pcfRadius = 2;
     bool spaceSky = true;           // black sky with stars (off: the old plain blue background)
+    bool edgeFade = true;           // fade the terrain's border into the sky
+    float edgeFadeWidth = 0.12f;    // how much of the terrain (u, v fraction) the fade covers
+    bool edgeFadeRound = false;     // round fade (a circle around the centre) instead of the square border
 };
 
 class TerrainRenderer {

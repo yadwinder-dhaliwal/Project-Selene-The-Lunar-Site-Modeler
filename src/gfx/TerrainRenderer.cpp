@@ -144,6 +144,8 @@ void TerrainRenderer::render(const glm::mat4& view, const glm::mat4& proj, const
     const bool tex = s.useTexture && albedo && albedo->valid();
     terrainShader_.set("uUseTexture", tex ? 1 : 0);
     terrainShader_.set("uTexGain", s.textureGain);
+    terrainShader_.set("uEdgeFade", s.edgeFade ? s.edgeFadeWidth : 0.0f);
+    terrainShader_.set("uEdgeRound", s.edgeFadeRound ? 1 : 0);
     terrainShader_.set("uAlbedoTex", 0);
     if (tex) albedo->bind(0);
     bindShadowUniforms(terrainShader_, shadow, 1, shadowMapSize_);

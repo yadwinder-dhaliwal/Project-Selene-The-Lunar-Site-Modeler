@@ -558,6 +558,20 @@ void App::drawUI() {
     ImGui::Begin("Site plan");
     drawSitePanel();
     ImGui::End();
+
+    // Violations in their own window: move it anywhere, resize it to show every line.
+    if (violationsWindow_) {
+        ImGui::SetNextWindowSize(ImVec2(520, 320), ImGuiCond_FirstUseEver);
+        if (ImGui::Begin("Violations", &violationsWindow_)) {
+            if (report_.violations.empty()) ImGui::TextColored(kGreen, "All constraints satisfied.");
+            else {
+                ImGui::TextDisabled("%zu violations. Click one to fly there.", report_.violations.size());
+                ImGui::Separator();
+                drawViolationList();
+            }
+        }
+        ImGui::End();
+    }
     drawRoadPreview();
 }
 
@@ -594,6 +608,15 @@ void App::drawTerrainPanel() {
         ImGui::Checkbox("Wireframe", &settings_.wireframe); ImGui::SameLine();
         ImGui::Checkbox("Height colours", &settings_.heightTint);
         ImGui::Checkbox("Space sky (stars)", &settings_.spaceSky);
+        ImGui::SameLine();
+        ImGui::Checkbox("Fade edges", &settings_.edgeFade);
+        if (settings_.edgeFade) {
+            ImGui::SameLine();
+            ImGui::Checkbox("Round", &settings_.edgeFadeRound);
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(120);
+            ImGui::SliderFloat("Fade width", &settings_.edgeFadeWidth, 0.02f, 0.3f, "%.2f");
+        }
         ImGui::BeginDisabled(!albedo_.valid());
         ImGui::Checkbox("Orbital image", &settings_.useTexture);
         ImGui::SameLine();
@@ -670,6 +693,19 @@ void App::drawTerrainPanel() {
             shadow_ = std::make_unique<ShadowMap>();
             shadow_->init(shadowSize_);
         }
+    }
+}
+
+void App::drawViolationList() {
+    for (size_t k = 0; k < report_.violations.size(); ++k) {
+        ImGui::PushID(int(k));
+        ImGui::PushStyleColor(ImGuiCol_Text, kRed);
+        if (ImGui::Selectable(report_.violations[k].text.c_str(), focusViolation_ == int(k))) {
+            focusViolation_ = int(k);
+            focusOn(report_.violations[k].uv);
+        }
+        ImGui::PopStyleColor();
+        ImGui::PopID();
     }
 }
 
@@ -764,19 +800,10 @@ void App::drawSitePanel() {
     if (report_.violations.empty()) {
         ImGui::TextColored(kGreen, site_.empty() ? "No site objects yet." : "All constraints satisfied.");
     } else {
-        ImGui::TextColored(kRed, "%zu violations (click one to look at it):", report_.violations.size());
-        ImGui::BeginChild("violations", ImVec2(0, std::min(200.0f, 24.0f * float(report_.violations.size()) + 8.0f)), true);
-        for (size_t k = 0; k < report_.violations.size(); ++k) {
-            ImGui::PushID(int(k));
-            ImGui::PushStyleColor(ImGuiCol_Text, kRed);
-            if (ImGui::Selectable(report_.violations[k].text.c_str(), focusViolation_ == int(k))) {
-                focusViolation_ = int(k);
-                focusOn(report_.violations[k].uv);
-            }
-            ImGui::PopStyleColor();
-            ImGui::PopID();
-        }
-        ImGui::EndChild();
+        // Only the count here; the list itself opens in its own movable, resizable window.
+        ImGui::TextColored(kRed, "%zu violation%s", report_.violations.size(), report_.violations.size() == 1 ? "" : "s");
+        ImGui::SameLine();
+        if (ImGui::SmallButton(violationsWindow_ ? "Hide list" : "Show list")) violationsWindow_ = !violationsWindow_;
     }
 
     // ---- Objects ------------------------------------------------------------

@@ -16,6 +16,8 @@ uniform float uErrorScale; // metres shown at full colour
 uniform int uUseTexture;
 uniform sampler2D uAlbedoTex;
 uniform float uTexGain;
+uniform float uEdgeFade;   // fraction of the terrain (in u, v) over which its border fades out; 0 = off
+uniform int uEdgeRound;    // 1: fade to a circle around the centre instead of the square border
 
 // Shadow map (sampler2DShadow does the depth compare; linear filtering gives 2x2 PCF per tap).
 uniform int uShadows;
@@ -74,6 +76,19 @@ void main() {
     // Analysis views stay readable in shadow: they get a higher floor of light.
     float floorLight = uColorMode >= 2 ? 0.35 : uAmbient;
     vec3 color = albedo * (floorLight + diff * sh * sun) + spec * sh * sun;
+
+    // Fade the border of the terrain tile into the black sky, so it doesn't read as a floating square.
+    if (uEdgeFade > 0.0) {
+        float f;
+        if (uEdgeRound == 1) {
+            float r = length(vUV - 0.5) * 2.0;                    // 0 at the centre, 1 at the edge midpoints
+            f = 1.0 - smoothstep(1.0 - 2.0 * uEdgeFade, 1.0, r);
+        } else {
+            float d = min(min(vUV.x, 1.0 - vUV.x), min(vUV.y, 1.0 - vUV.y));
+            f = smoothstep(0.0, uEdgeFade, d);
+        }
+        color *= f;   // fade into the black sky
+    }
 
     // Gentle gamma so the dark side keeps some detail.
     fragColor = vec4(pow(color, vec3(1.0 / 2.2)), 1.0);
