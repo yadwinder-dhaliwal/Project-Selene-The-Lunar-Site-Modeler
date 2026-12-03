@@ -42,6 +42,23 @@ App::~App() {
     glfwTerminate();
 }
 
+void App::setFullscreen(bool on) {
+    if (!window_ || on == fullscreen_) return;
+    if (on) {
+        glfwGetWindowPos(window_, &winX_, &winY_);
+        glfwGetWindowSize(window_, &winW_, &winH_);
+        GLFWmonitor* mon = glfwGetPrimaryMonitor();
+        const GLFWvidmode* mode = mon ? glfwGetVideoMode(mon) : nullptr;
+        if (!mode) return;
+        // The monitor's current mode, so the screen doesn't change resolution ("windowed fullscreen").
+        glfwSetWindowMonitor(window_, mon, 0, 0, mode->width, mode->height, mode->refreshRate);
+    } else {
+        glfwSetWindowMonitor(window_, nullptr, winX_, winY_, winW_, winH_, 0);
+    }
+    fullscreen_ = on;
+    glfwSwapInterval(1);   // some drivers reset vsync when the window changes monitor
+}
+
 void App::onScroll(GLFWwindow* w, double, double dy) {
     auto* app = static_cast<App*>(glfwGetWindowUserPointer(w));
     if (app && !ImGui::GetIO().WantCaptureMouse) app->pendingScroll_ += float(dy);
@@ -60,6 +77,8 @@ void App::initWindow() {
     glfwMakeContextCurrent(window_);
     glfwSwapInterval(1);
     if (!gladLoadGL(glfwGetProcAddress)) throw std::runtime_error("failed to load OpenGL functions");
+
+    setFullscreen(true);   // start fullscreen on the monitor (F11 switches back to a window)
 
     glfwSetWindowUserPointer(window_, this);
     glfwSetScrollCallback(window_, onScroll);   // set before ImGui so ImGui chains to it
@@ -473,14 +492,20 @@ void App::handleInput() {
     lastX_ = x; lastY_ = y;
     ImGuiIO& io = ImGui::GetIO();
 
-    // Keyboard shortcuts (not while typing in a text field).
-    if (!io.WantTextInput) {
+    // Esc: open the menu, close it, or back out of a confirmation. (Cancel a road with the Cancel button.)
+    if (ImGui::IsKeyPressed(ImGuiKey_Escape, false) && !io.WantTextInput) {
+        if (menuOpen_) { if (menuConfirm_) menuConfirm_ = 0; else menuOpen_ = false; }
+        else { menuOpen_ = true; menuConfirm_ = 0; }
+    }
+    if (ImGui::IsKeyPressed(ImGuiKey_F11, false)) setFullscreen(!fullscreen_);
+
+    // Keyboard shortcuts (not while typing in a text field, and not while the menu is open).
+    if (!io.WantTextInput && !menuOpen_) {
         if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Z)) { io.KeyShift ? redo() : undo(); }
         if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Y)) redo();
         if (tool_ == Tool::Road) {
             if (ImGui::IsKeyPressed(ImGuiKey_Enter) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter)) finishRoad();
             if (ImGui::IsKeyPressed(ImGuiKey_Backspace) && !draft_.empty()) { draft_.pop_back(); siteChanged(); }
-            if (ImGui::IsKeyPressed(ImGuiKey_Escape)) { draft_.clear(); siteChanged(); }
         }
         if (!io.KeyCtrl && !io.WantCaptureKeyboard && ImGui::IsKeyPressed(ImGuiKey_H, false)) presentation_ = !presentation_;
         if (!io.KeyCtrl && !io.WantCaptureKeyboard) {
@@ -576,6 +601,7 @@ void App::handleInput() {
 // ---------------------------------------------------------------------------------------------
 
 void App::drawUI() {
+    drawMenu();
     if (presentation_) {
         // Presentation mode: only the scene (and the road preview while drawing), plus a faint hint.
         const ImGuiViewport* vp = ImGui::GetMainViewport();
@@ -598,6 +624,8 @@ void App::drawUI() {
     ImGui::Text("%.0f fps", ImGui::GetIO().Framerate);
     ImGui::SameLine();
     if (ImGui::SmallButton("Presentation mode (H)")) presentation_ = true;
+    ImGui::SameLine();
+    if (ImGui::SmallButton(fullscreen_ ? "Window (F11)" : "Fullscreen (F11)")) setFullscreen(!fullscreen_);
     if (!status_.empty()) ImGui::TextWrapped("%s", status_.c_str());
     ImGui::End();
 
@@ -780,7 +808,7 @@ void App::drawSitePanel() {
         break;
     case Tool::Road:
         ImGui::TextWrapped("Click points; the road is a cubic B-spline c(t) through them in (u, v), draped as S(c(t)). "
-                           "Enter finishes, Backspace removes a point, Esc cancels. "
+                           "Enter finishes, Backspace removes a point, Cancel discards the road. "
                            "Drag any road point to move it (Shift+click adds a point there instead). "
                            "Tip: untick 'Grade when finished' to shape a road before grading it.");
         ImGui::SliderFloat("Road width", &roadWidth_, 10.0f, 120.0f, "%.0f m");
@@ -902,41 +930,94 @@ void App::drawSitePanel() {
         ch |= ImGui::Checkbox("Structures", &vis_.showStructures);
         if (ch) siteChanged();
     }
-    const std::string sitePath = datasetPath_ + ".site";
-    const std::string terrainPath = datasetPath_ + ".terrain";   // sculpting, pads and grading as edited
-    if (ImGui::Button("Save site")) {
-        try {
-            site_.save(sitePath);
-            saveTerrainEdits(terrainPath, {baseCtrl_, numLevels_, ms_.saveOffsets()});
-            status_ = "Saved " + fs::path(sitePath).filename().string() + " and terrain edits";
-        } catch (const std::exception& e) { status_ = e.what(); }
-    }
+    if (ImGui::Button("Save site")) saveSite();
     ImGui::SameLine();
-    if (ImGui::Button("Load site")) {
-        try {
-            Site s = Site::load(sitePath, f);
-            site_ = s;
-            draft_.clear();
-            TerrainEdits te;
-            const bool haveTerrain = loadTerrainEdits(terrainPath, te);
-            if (haveTerrain) { baseCtrl_ = te.baseCtrl; numLevels_ = te.numLevels; }
-            rebuildHierarchy(!haveTerrain);   // fresh fit; without saved edits, pads and graded roads are re-applied
-            bool restored = haveTerrain && te.offsets.size() == size_t(ms_.numLevels());
-            for (int k = 0; restored && k < ms_.numLevels(); ++k) restored = te.offsets[k].size() == ms_.offsets(k).size();
-            if (restored) {
-                ms_.restoreOffsets(te.offsets);   // the terrain exactly as saved, sculpting included
-                terrainChanged(true);
-            } else if (haveTerrain) {
-                reapplySiteEarthworks();          // saved edits don't fit this hierarchy: fall back
-                terrainChanged(true);
-            }
-            status_ = "Loaded " + fs::path(sitePath).filename().string() +
-                      (restored ? " with terrain edits" : " (pads and graded roads re-applied)");
-        } catch (const std::exception& e) { status_ = e.what(); }
-    }
+    if (ImGui::Button("Load site")) loadSite();
     ImGui::SameLine();
     if (ImGui::Button("Clear site")) { pushUndo(); site_ = Site{}; draft_.clear(); siteChanged(); }
-    ImGui::TextDisabled("%s", fs::path(sitePath).filename().string().c_str());
+    ImGui::TextDisabled("%s   (Esc: menu)", fs::path(datasetPath_ + ".site").filename().string().c_str());
+}
+
+void App::saveSite() {
+    const std::string sitePath = datasetPath_ + ".site";
+    const std::string terrainPath = datasetPath_ + ".terrain";   // sculpting, pads and grading as edited
+    try {
+        site_.save(sitePath);
+        saveTerrainEdits(terrainPath, {baseCtrl_, numLevels_, ms_.saveOffsets()});
+        status_ = "Saved " + fs::path(sitePath).filename().string() + " and terrain edits";
+    } catch (const std::exception& e) { status_ = e.what(); }
+}
+
+void App::loadSite() {
+    const std::string sitePath = datasetPath_ + ".site";
+    const std::string terrainPath = datasetPath_ + ".terrain";
+    try {
+        Site s = Site::load(sitePath, frame());
+        site_ = s;
+        draft_.clear();
+        TerrainEdits te;
+        const bool haveTerrain = loadTerrainEdits(terrainPath, te);
+        if (haveTerrain) { baseCtrl_ = te.baseCtrl; numLevels_ = te.numLevels; }
+        rebuildHierarchy(!haveTerrain);   // fresh fit; without saved edits, pads and graded roads are re-applied
+        bool restored = haveTerrain && te.offsets.size() == size_t(ms_.numLevels());
+        for (int k = 0; restored && k < ms_.numLevels(); ++k) restored = te.offsets[k].size() == ms_.offsets(k).size();
+        if (restored) {
+            ms_.restoreOffsets(te.offsets);   // the terrain exactly as saved, sculpting included
+            terrainChanged(true);
+        } else if (haveTerrain) {
+            reapplySiteEarthworks();          // saved edits don't fit this hierarchy: fall back
+            terrainChanged(true);
+        }
+        status_ = "Loaded " + fs::path(sitePath).filename().string() +
+                  (restored ? " with terrain edits" : " (pads and graded roads re-applied)");
+    } catch (const std::exception& e) { status_ = e.what(); }
+}
+
+void App::newSite() {
+    // A fresh start on the same dataset: no roads, pads or structures, and the terrain refitted
+    // from the data (sculpting and earthworks gone). Saved files are not touched.
+    site_ = Site{};
+    draft_.clear();
+    rebuildHierarchy();
+    status_ = "New site (unsaved). The saved site is unchanged until you Save.";
+}
+
+void App::drawMenu() {
+    if (menuOpen_ && !ImGui::IsPopupOpen("Menu")) ImGui::OpenPopup("Menu");
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    if (!ImGui::BeginPopupModal("Menu", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar |
+                                                     ImGuiWindowFlags_NoMove)) return;
+    if (!menuOpen_) { ImGui::CloseCurrentPopup(); ImGui::EndPopup(); return; }
+
+    const float w = 260.0f * ImGui::GetStyle().FramePadding.x / 8.0f;   // scales with the UI
+    ImGui::TextColored(kGold, "Project Selene");
+    ImGui::TextDisabled("%s", fs::path(datasetPath_).filename().string().c_str());
+    ImGui::Separator();
+    auto close = [&] { menuOpen_ = false; menuConfirm_ = 0; ImGui::CloseCurrentPopup(); };
+
+    if (menuConfirm_ == 0) {
+        if (ImGui::Button("Resume", ImVec2(w, 0))) close();
+        if (ImGui::Button("Save site", ImVec2(w, 0))) { saveSite(); close(); }
+        if (ImGui::Button("Load site", ImVec2(w, 0))) { loadSite(); close(); }
+        if (ImGui::Button("New site", ImVec2(w, 0))) menuConfirm_ = 1;
+        if (ImGui::Button(fullscreen_ ? "Window mode (F11)" : "Fullscreen (F11)", ImVec2(w, 0))) setFullscreen(!fullscreen_);
+        ImGui::Separator();
+        if (ImGui::Button("Quit", ImVec2(w, 0))) menuConfirm_ = 2;
+        ImGui::TextDisabled("Esc: close this menu");
+    } else {
+        // Confirm the two actions that throw away unsaved work.
+        ImGui::TextUnformatted(menuConfirm_ == 1 ? "Start a new site?" : "Quit Project Selene?");
+        ImGui::TextDisabled("Unsaved changes will be lost.");
+        if (ImGui::Button("Save first", ImVec2(w, 0))) saveSite();
+        if (ImGui::Button(menuConfirm_ == 1 ? "New site" : "Quit", ImVec2(w, 0))) {
+            if (menuConfirm_ == 1) newSite();
+            else glfwSetWindowShouldClose(window_, GLFW_TRUE);
+            close();
+        }
+        if (ImGui::Button("Back", ImVec2(w, 0))) menuConfirm_ = 0;
+    }
+    ImGui::EndPopup();
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -100,6 +100,15 @@ private:
     int focusViolation_ = -1;
     bool violationsWindow_ = false;          // the violations list in its own movable window
     bool presentation_ = false;              // H: hide every panel, show only the scene
+    bool fullscreen_ = false;                // F11 toggles; the app starts in fullscreen
+    bool menuOpen_ = false;                  // Esc menu: save, load, new site, fullscreen, quit
+    int menuConfirm_ = 0;                    // 0 menu, 1 confirm new site, 2 confirm quit
+    void drawMenu();
+    void saveSite();
+    void loadSite();
+    void newSite();
+    int winX_ = 100, winY_ = 100, winW_ = 1440, winH_ = 900;   // windowed placement to return to
+    void setFullscreen(bool on);
     void drawViolationList();
 
     // Tools
