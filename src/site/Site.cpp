@@ -31,7 +31,7 @@ void Road::rebuild(const TerrainFrame& f) {
     for (const auto& p : points)
         if (pts.empty() || glm::length(f.toMetres(p - pts.back())) > 1e-3) pts.push_back(p);
     if (pts.size() < 2) return;
-    curve = interpolateCurve(pts, f.metric(), 3);
+    curve = catmullRomCurve(pts, f.metric());
 }
 
 double slopeDegAt(const BSplineSurface& s, const glm::dvec2& uv) {

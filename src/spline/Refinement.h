@@ -46,6 +46,13 @@ std::vector<double> refineGrid(const std::vector<double>& H, const RefinementMat
 // Points are 2D; the curve's control points have z = 0.
 BSplineCurve interpolateCurve(const std::vector<glm::dvec2>& pts, const glm::dvec2& metric, int degree = 3);
 
+// Centripetal Catmull-Rom curve through `pts`, stored as a cubic B-spline made of Bezier pieces
+// (interior knots of multiplicity 3). Unlike interpolateCurve, each piece depends only on its four
+// nearest points, so moving or crowding points only bends the road locally, and the centripetal
+// tangents (alpha = 0.5) avoid overshoots, cusps and loops between points. Knots follow chord length
+// (in metres via `metric`) so equal steps in t are roughly equal distances along the road.
+BSplineCurve catmullRomCurve(const std::vector<glm::dvec2>& pts, const glm::dvec2& metric);
+
 // Solve A x = b (n x n, row-major, overwritten) by Gaussian elimination with partial pivoting.
 // b holds `nrhs` right-hand sides as columns of an n x nrhs row-major matrix. Returns false if singular.
 bool solveDense(std::vector<double>& A, int n, std::vector<double>& b, int nrhs);

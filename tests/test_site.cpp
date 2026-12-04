@@ -90,6 +90,44 @@ static void testInterpolation() {
     CHECK(line.degree == 1 && glm::length(glm::dvec2(line.evalDeBoor(0.5)) - glm::dvec2(0.4, 0.3)) < 1e-12, "two points -> segment");
 }
 
+static void testCatmullRom() {
+    const glm::dvec2 M(30000, 30000);
+    // A tight cluster followed by one long jump, like a hairpin and then a long straight run.
+    const std::vector<glm::dvec2> pts = {{0.40, 0.50}, {0.42, 0.52}, {0.43, 0.50}, {0.42, 0.49}, {0.44, 0.48}, {0.70, 0.60}};
+    const BSplineCurve c = catmullRomCurve(pts, M);
+    // Passes through every point: point i sits at the knot t_i (the 3-fold interior knots).
+    double worst = glm::length(glm::dvec2(c.evalDeBoor(0.0)) - pts[0]);
+    for (size_t i = 1; i + 1 < pts.size(); ++i)
+        worst = std::max(worst, glm::length(glm::dvec2(c.evalDeBoor(c.knots[3 * i + 1])) - pts[i]));
+    worst = std::max(worst, glm::length(glm::dvec2(c.evalDeBoor(1.0)) - pts.back()));
+    CHECK(worst < 1e-12, "Catmull-Rom road passes through the clicks (%g)", worst);
+
+    // The last piece must stay close to its chord; global interpolation swings far out.
+    auto bulgeM = [&](const BSplineCurve& cv, double t0) {
+        const glm::dvec2 a = pts[4] * M, b = pts[5] * M, d = glm::normalize(b - a);
+        double w = 0;
+        for (int k = 0; k <= 200; ++k) {
+            const glm::dvec2 p = glm::dvec2(cv.evalDeBoor(t0 + (1.0 - t0) * k / 200.0)) * M - a;
+            w = std::max(w, std::abs(p.x * d.y - p.y * d.x));
+        }
+        return w;
+    };
+    const double local = bulgeM(c, c.knots[3 * 4 + 1]);
+    const BSplineCurve g = interpolateCurve(pts, M);
+    double total = 0, t4 = 0;
+    for (size_t k = 1; k < pts.size(); ++k) total += glm::length((pts[k] - pts[k - 1]) * M);
+    for (size_t k = 1; k <= 4; ++k) t4 += glm::length((pts[k] - pts[k - 1]) * M) / total;
+    const double global = bulgeM(g, t4);
+    std::printf("    last-piece bulge: Catmull-Rom %.0f m, global interpolation %.0f m (piece %.0f m long)\n",
+                local, global, glm::length((pts[5] - pts[4]) * M));
+    CHECK(local < 0.1 * glm::length((pts[5] - pts[4]) * M), "Catmull-Rom stays near the chord (%.0f m)", local);
+    CHECK(local < global, "Catmull-Rom bulges less than global interpolation");
+
+    // Two points give a straight segment.
+    const BSplineCurve line = catmullRomCurve({{0.2, 0.2}, {0.6, 0.4}}, {1000, 1000});
+    CHECK(glm::length(glm::dvec2(line.evalDeBoor(0.37)) - glm::dvec2(0.2 + 0.4 * 0.37, 0.2 + 0.2 * 0.37)) < 1e-12, "two points -> straight segment");
+}
+
 static void testMultiresBuild() {
     const HeightGrid g = makeTerrain();
     MultiresSurface ms;
@@ -366,6 +404,7 @@ static void testKeepOutAndPlacement() {
 int main() {
     testKnotRefinementExact();
     testInterpolation();
+    testCatmullRom();
     testMultiresBuild();
     testDetailRidesAlong();
     testPicking();

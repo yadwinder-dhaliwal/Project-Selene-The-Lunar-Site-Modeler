@@ -177,4 +177,54 @@ BSplineCurve interpolateCurve(const std::vector<glm::dvec2>& pts, const glm::dve
     return c;
 }
 
+BSplineCurve catmullRomCurve(const std::vector<glm::dvec2>& pts, const glm::dvec2& metric) {
+    const int n = int(pts.size()) - 1;               // number of pieces
+    if (n < 1) throw std::invalid_argument("catmullRomCurve needs at least two points");
+
+    // Work in metres so the x and y extents count equally.
+    std::vector<glm::dvec2> q(n + 1);
+    for (int k = 0; k <= n; ++k) q[k] = pts[k] * metric;
+    // Phantom end points (reflections) so the first and last pieces have neighbours.
+    auto at = [&](int k) -> glm::dvec2 {
+        if (k < 0) return 2.0 * q[0] - q[1];
+        if (k > n) return 2.0 * q[n] - q[n - 1];
+        return q[k];
+    };
+    auto dt = [&](int k) {                           // centripetal interval between point k and k+1
+        return std::max(std::sqrt(glm::length(at(k + 1) - at(k))), 1e-6);
+    };
+
+    BSplineCurve c;
+    c.degree = 3;
+    std::vector<double> len(n);
+    double total = 0.0;
+    for (int i = 0; i < n; ++i) { len[i] = glm::length(q[i + 1] - q[i]); total += len[i]; }
+    if (total <= 0.0) throw std::invalid_argument("catmullRomCurve: all points coincide");
+
+    // Knots: 0,0,0,0, t1,t1,t1, ..., 1,1,1,1 with t_i at the chord-length position of point i.
+    c.knots.assign(4, 0.0);
+    double acc = 0.0;
+    for (int i = 1; i < n; ++i) {
+        acc += len[i - 1] / total;
+        c.knots.insert(c.knots.end(), 3, acc);
+    }
+    c.knots.insert(c.knots.end(), 4, 1.0);
+
+    // Each piece P1 -> P2 becomes a cubic Bezier P1, P1 + m1/3, P2 - m2/3, P2 (Barry-Goldman tangents).
+    auto toUv = [&](const glm::dvec2& m) { return glm::dvec3(m / metric, 0.0); };
+    c.ctrl.push_back(toUv(q[0]));
+    for (int i = 0; i < n; ++i) {
+        const glm::dvec2 p0 = at(i - 1), p1 = at(i), p2 = at(i + 1), p3 = at(i + 2);
+        const double t0 = dt(i - 1), t1 = dt(i), t2 = dt(i + 1);
+        glm::dvec2 m1 = (p1 - p0) / t0 - (p2 - p0) / (t0 + t1) + (p2 - p1) / t1;
+        glm::dvec2 m2 = (p2 - p1) / t1 - (p3 - p1) / (t1 + t2) + (p3 - p2) / t2;
+        m1 *= t1;
+        m2 *= t1;
+        c.ctrl.push_back(toUv(p1 + m1 / 3.0));
+        c.ctrl.push_back(toUv(p2 - m2 / 3.0));
+        c.ctrl.push_back(toUv(p2));
+    }
+    return c;
+}
+
 } // namespace selene

@@ -1,5 +1,7 @@
 #pragma once
 #include "app/Camera.h"
+
+#include <algorithm>
 #include "gfx/ShadowMap.h"
 #include "gfx/SiteRenderer.h"
 #include "gfx/Sky.h"

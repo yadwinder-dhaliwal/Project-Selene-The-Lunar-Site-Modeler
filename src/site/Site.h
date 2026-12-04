@@ -30,7 +30,7 @@ struct TerrainFrame {
 // ---- Site objects ---------------------------------------------------------------------------
 
 struct Road {
-    std::vector<glm::dvec2> points;   // clicked points (u, v); the road passes through all of them
+    std::vector<glm::dvec2> points;   // clicked points (u, v); the road passes through all of them (centripetal Catmull-Rom)
     double widthM = 40.0;
     bool graded = false;
     BSplineCurve curve;               // c(t) in (u, v), rebuilt from points

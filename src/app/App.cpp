@@ -807,7 +807,7 @@ void App::drawSitePanel() {
         ImGui::SliderFloat("Strength", &sculptRate_, 0.1f, 5.0f, "%.1f");
         break;
     case Tool::Road:
-        ImGui::TextWrapped("Click points; the road is a cubic B-spline c(t) through them in (u, v), draped as S(c(t)). "
+        ImGui::TextWrapped("Click points; the road is a centripetal Catmull-Rom curve c(t) through them (cubic Bezier pieces, no overshoot) in (u, v), draped as S(c(t)). "
                            "Enter finishes, Backspace removes a point, Cancel discards the road. "
                            "Drag any road point to move it (Shift+click adds a point there instead). "
                            "Tip: untick 'Grade when finished' to shape a road before grading it.");
