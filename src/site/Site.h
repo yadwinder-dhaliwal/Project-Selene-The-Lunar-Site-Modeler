@@ -46,14 +46,14 @@ struct Pad {
     double outerRadiusM() const { return radiusM + keepOutM; }
 };
 
-enum class StructureKind { Habitat = 0, SolarArray = 1 };
+enum class StructureKind { Habitat = 0, SolarArray = 1, Antenna = 2 };
 
 struct Structure {
     StructureKind kind = StructureKind::Habitat;
     glm::dvec2 uv{0.5};
     double headingDeg = 0.0;
-    double footprintM() const { return kind == StructureKind::Habitat ? 10.0 : 4.0; }   // radius
-    const char* name() const { return kind == StructureKind::Habitat ? "Habitat" : "Solar array"; }
+    double footprintM() const { return kind == StructureKind::Habitat ? 10.0 : kind == StructureKind::Antenna ? 3.0 : 4.0; }   // radius
+    const char* name() const { return kind == StructureKind::Habitat ? "Habitat" : kind == StructureKind::Antenna ? "Antenna" : "Solar array"; }
 };
 
 struct Site {

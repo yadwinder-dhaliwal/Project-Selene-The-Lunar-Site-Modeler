@@ -302,10 +302,12 @@ void App::toolClick(const glm::dvec2& uv) {
         break;
     }
     case Tool::Habitat:
-    case Tool::SolarArray: {
+    case Tool::SolarArray:
+    case Tool::Antenna: {
         pushUndo();
         Structure s;
-        s.kind = tool_ == Tool::Habitat ? StructureKind::Habitat : StructureKind::SolarArray;
+        s.kind = tool_ == Tool::Habitat ? StructureKind::Habitat
+               : tool_ == Tool::Antenna ? StructureKind::Antenna : StructureKind::SolarArray;
         s.uv = uv;
         s.headingDeg = structureHeading_;
         site_.structures.push_back(s);
@@ -390,7 +392,7 @@ void App::updateCursor() {
                                                            : glm::vec3(1.00f, 0.30f, 0.25f);
         break;
     case Tool::Pad: r = padRadius_; outer = padRadius_ + padKeepOut_; break;
-    case Tool::Habitat: case Tool::SolarArray: r = 12.0 * vis_.structureScale; break;
+    case Tool::Habitat: case Tool::SolarArray: case Tool::Antenna: r = 12.0 * vis_.structureScale; break;
     case Tool::Erase: r = 60.0; col = glm::vec3(1.0f, 0.3f, 0.25f); break;
     default: break;
     }
@@ -509,8 +511,8 @@ void App::handleInput() {
         }
         if (!io.KeyCtrl && !io.WantCaptureKeyboard && ImGui::IsKeyPressed(ImGuiKey_H, false)) presentation_ = !presentation_;
         if (!io.KeyCtrl && !io.WantCaptureKeyboard) {
-            const ImGuiKey keys[7] = {ImGuiKey_1, ImGuiKey_2, ImGuiKey_3, ImGuiKey_4, ImGuiKey_5, ImGuiKey_6, ImGuiKey_7};
-            for (int k = 0; k < 7; ++k) if (ImGui::IsKeyPressed(keys[k], false)) tool_ = Tool(k);
+            const ImGuiKey keys[8] = {ImGuiKey_1, ImGuiKey_2, ImGuiKey_3, ImGuiKey_4, ImGuiKey_5, ImGuiKey_6, ImGuiKey_7, ImGuiKey_8};
+            for (int k = 0; k < 8; ++k) if (ImGui::IsKeyPressed(keys[k], false)) tool_ = Tool(k);
         }
     }
 
@@ -789,15 +791,15 @@ void App::drawViolationList() {
 void App::drawSitePanel() {
     const TerrainFrame f = frame();
     // ---- Tools --------------------------------------------------------------
-    const char* toolNames[7] = {"Navigate", "Sculpt", "Road", "Pad", "Habitat", "Solar array", "Erase"};
+    const char* toolNames[8] = {"Navigate", "Sculpt", "Road", "Pad", "Habitat", "Solar array", "Erase", "Antenna"};
     int t = int(tool_);
-    for (int k = 0; k < 7; ++k) {
+    for (int k = 0; k < 8; ++k) {
         if (k == 4) ImGui::NewLine();
         else if (k) ImGui::SameLine();
         ImGui::RadioButton(toolNames[k], &t, k);
     }
     if (Tool(t) != tool_) { tool_ = Tool(t); if (tool_ != Tool::Road && !draft_.empty()) { draft_.clear(); siteChanged(); } }
-    ImGui::TextDisabled("Keys 1-7 pick a tool. With a tool: L click/drag uses it, R drag rotates, M drag pans.");
+    ImGui::TextDisabled("Keys 1-8 pick a tool. With a tool: L click/drag uses it, R drag rotates, M drag pans.");
 
     switch (tool_) {
     case Tool::Sculpt:
@@ -842,6 +844,9 @@ void App::drawSitePanel() {
     case Tool::SolarArray:
         ImGui::TextWrapped("Click to place. Habitats align to the surface normal; solar arrays stay vertical and turn to face the Sun.");
         ImGui::SliderFloat("Heading", &structureHeading_, 0.0f, 360.0f, "%.0f deg");
+        break;
+    case Tool::Antenna:
+        ImGui::TextWrapped("Click to place a communications antenna (10 m mast with a dish).");
         break;
     case Tool::Erase:
         ImGui::TextWrapped("Click a structure, road or pad to remove it. Terrain edits stay (Ctrl+Z undoes both).");

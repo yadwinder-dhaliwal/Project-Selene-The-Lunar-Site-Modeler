@@ -176,6 +176,13 @@ void SiteRenderer::init(const std::string& shaderDir) {
     box(sp, {0.5f, -6.0f, 5.0f}, {0.8f, 6.0f, 13.5f}, frame);
     box(sp, {0.45f, -5.8f, 5.2f}, {0.85f, 5.8f, 13.3f}, cell);
     sp.upload(solarPanel_);
+
+    // Antenna: a 10 m mast on a footing with a round dish on top.
+    Builder an;
+    box(an, {-1.5f, -1.5f, -1.0f}, {1.5f, 1.5f, 0.4f}, grey);
+    box(an, {-0.3f, -0.3f, 0.0f}, {0.3f, 0.3f, 10.0f}, grey);
+    dome(an, 2.5f, 10.0f, white, 24, 4);
+    an.upload(antenna_);
 }
 
 void SiteRenderer::rebuild(const Site& site, const SiteReport& rep, const BSplineSurface& s, const TerrainFrame& f,
@@ -283,6 +290,7 @@ void SiteRenderer::drawStructures(const Shader& sh, const glm::mat4& vp, const R
             sh.set("uTint", glm::vec4(0.9f, 0.1f, 0.05f, in.bad ? 0.55f : 0.0f));
         }
         if (in.kind == StructureKind::Habitat) { habitat_.draw(GL_TRIANGLES); continue; }
+        if (in.kind == StructureKind::Antenna) { antenna_.draw(GL_TRIANGLES); continue; }
         solarBase_.draw(GL_TRIANGLES);
         // Panel faces the Sun: its +x normal points at the Sun's azimuth.
         const glm::mat4 Mp = M * glm::rotate(glm::mat4(1.0f), sunAz, glm::vec3(0, 0, 1));

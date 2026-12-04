@@ -23,7 +23,7 @@ struct GLFWwindow;
 
 namespace selene {
 
-enum class Tool { Navigate = 0, Sculpt, Road, Pad, Habitat, SolarArray, Erase };
+enum class Tool { Navigate = 0, Sculpt, Road, Pad, Habitat, SolarArray, Erase, Antenna };
 
 class App {
 public:

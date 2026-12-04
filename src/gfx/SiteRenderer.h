@@ -56,7 +56,7 @@ private:
 
     Shader siteShader_, depthShader_;
     Mesh roads_, pads_, keepOut_, draft_, cursor_;
-    Mesh habitat_, solarBase_, solarPanel_;
+    Mesh habitat_, solarBase_, solarPanel_, antenna_;
     std::vector<Instance> instances_;
 };
 

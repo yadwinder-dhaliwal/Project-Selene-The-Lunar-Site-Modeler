@@ -263,7 +263,7 @@ Site Site::load(const std::string& path, const TerrainFrame& f) {
         } else if (kind == "structure") {
             Structure s; int k = 0;
             ss >> k >> s.uv.x >> s.uv.y >> s.headingDeg;
-            s.kind = StructureKind(std::clamp(k, 0, 1));
+            s.kind = StructureKind(std::clamp(k, 0, 2));
             if (!ss) throw std::runtime_error("bad structure line in " + path);
             site.structures.push_back(s);
         }
