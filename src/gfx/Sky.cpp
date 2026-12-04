@@ -19,8 +19,7 @@ out float vBright;
 void main() {
     vec4 p = uProj * uViewRot * vec4(aDir, 1.0);
     gl_Position = p.xyww;              // on the far plane, behind everything
-    // Fade stars that sit right at the horizon, where the terrain edge is.
-    vBright = aStar.x * smoothstep(0.0, 0.08, aDir.z);
+    vBright = aStar.x;
     gl_PointSize = aStar.y * uPixelScale;
 }
 )";
@@ -45,13 +44,13 @@ Sky::~Sky() {
 void Sky::init(int starCount, unsigned seed) {
     shader_.build(kStarVert, kStarFrag, "stars");
 
-    // Uniform directions on the upper hemisphere; most stars faint, a few bright (power law).
+    // Uniform directions over the whole sphere; most stars faint, a few bright (power law).
     std::mt19937 rng(seed);
     std::uniform_real_distribution<float> U(0.0f, 1.0f);
     std::vector<float> data;
     data.reserve(size_t(starCount) * 5);
     for (int i = 0; i < starCount; ++i) {
-        const float z = U(rng);                       // uniform in z gives uniform area on the sphere
+        const float z = 2.0f * U(rng) - 1.0f;         // uniform in z gives uniform area on the sphere
         const float phi = 6.2831853f * U(rng);
         const float r = std::sqrt(std::max(0.0f, 1.0f - z * z));
         const float b = std::pow(U(rng), 3.0f);       // brightness: many faint, few bright

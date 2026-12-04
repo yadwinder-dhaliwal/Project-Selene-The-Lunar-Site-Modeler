@@ -1,5 +1,5 @@
 #pragma once
-// Space backdrop: a fixed field of stars on the upper half of the sky, drawn behind everything.
+// Space backdrop: a fixed field of stars all around the sky, drawn behind everything.
 // Only the camera's rotation is used, so the stars stay infinitely far away while you orbit.
 
 #include "gfx/Shader.h"
