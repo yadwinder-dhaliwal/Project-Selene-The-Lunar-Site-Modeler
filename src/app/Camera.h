@@ -12,6 +12,7 @@ public:
     float pitchDeg = 35.0f;    // angle above the horizontal plane
     float distance = 30.0f;
     float fovDeg = 45.0f;
+    float sceneRadius = 30.0f;  // half the diagonal of the framed box; keeps the far plane past the whole scene
 
     void frame(const glm::vec3& bmin, const glm::vec3& bmax);   // look at a bounding box
     void rotate(float dxPixels, float dyPixels);

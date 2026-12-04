@@ -9,6 +9,7 @@ namespace selene {
 void OrbitCamera::frame(const glm::vec3& bmin, const glm::vec3& bmax) {
     target = 0.5f * (bmin + bmax);
     const float radius = 0.5f * glm::length(bmax - bmin);
+    sceneRadius = radius;
     distance = radius / std::tan(glm::radians(fovDeg) * 0.5f) * 0.8f;
 }
 
@@ -40,8 +41,13 @@ glm::mat4 OrbitCamera::view() const {
 }
 
 glm::mat4 OrbitCamera::projection(float aspect) const {
+    // Near plane scales with the zoom so close-ups keep depth precision. The far plane must reach the
+    // far side of the terrain from anywhere: the eye is `distance` from the target, and the target can
+    // be panned up to about one scene radius from the centre, so distance + 3 radii always covers it.
+    // (It used to be distance * 20, which cut away everything beyond 20x the zoom distance.)
     const float nearP = std::max(distance * 0.01f, 0.001f);
-    return glm::perspective(glm::radians(fovDeg), aspect, nearP, distance * 20.0f);
+    const float farP = distance + 3.0f * sceneRadius;
+    return glm::perspective(glm::radians(fovDeg), aspect, nearP, farP);
 }
 
 } // namespace selene
