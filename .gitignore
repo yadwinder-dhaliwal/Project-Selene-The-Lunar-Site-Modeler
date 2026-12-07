@@ -10,3 +10,4 @@ imgui.ini
 *.aux.xml
 .cache/
 compile_commands.json
+Selene-Share/

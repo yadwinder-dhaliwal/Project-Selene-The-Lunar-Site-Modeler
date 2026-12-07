@@ -8,14 +8,25 @@
 
 #include <cstdio>
 #include <exception>
+#include <filesystem>
+#include <string>
 
 #ifndef SELENE_ROOT
 #define SELENE_ROOT "."
 #endif
 
+// Shaders and data are looked up next to the program first (a shared copy: selene.exe beside
+// shaders/ and data/), then in the project folder the program was built from.
+static std::string findRoot() {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    if (fs::exists(fs::current_path(ec) / "shaders", ec)) return fs::current_path(ec).string();
+    return SELENE_ROOT;
+}
+
 int main(int argc, char** argv) {
     try {
-        selene::App app(SELENE_ROOT);
+        selene::App app(findRoot());
         app.run(argc > 1 ? argv[1] : "");
     } catch (const std::exception& e) {
         std::fprintf(stderr, "Selene error: %s\n", e.what());
